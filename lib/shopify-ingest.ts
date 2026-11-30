@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/prisma";
-import { orderCommission } from "@/lib/commission";
-import { findClinicByCode, isClinicCodeTaken } from "@/lib/clinic-code";
+import { commissionForLink, ORDER_LINK_SELECT, resolveOrderLink } from "@/lib/order-link";
+import { isClinicCodeTaken } from "@/lib/clinic-code";
 import { sendProfileCompletionEmail } from "@/lib/mailer";
 import {
   codeFromEmail,
@@ -270,102 +270,66 @@ export interface OrderIngestResult {
   errors: { shopifyId: string; error: string }[];
 }
 
-// Most recent prior order for this shopper that resolved to a clinic — the
-// durable (cross-request) source for the sticky clinic code.
-async function lastCodeFromDb(key: string | null): Promise<string | null> {
-  if (!key) return null;
-  const prior = await prisma.order.findFirst({
-    where: { customerKey: key, clinicId: { not: null } },
-    orderBy: { shopifyCreatedAt: "desc" },
-    include: { clinic: true },
+// Links the order by its own clinic code only (see lib/order-link.ts). An order
+// without one stays unlinked until an admin links it by hand.
+async function saveOrder(record: OrderRecord) {
+  const existing = await prisma.order.findUnique({
+    where: { shopifyId: record.shopifyId },
+    select: ORDER_LINK_SELECT,
   });
-  return prior?.clinic ? (prior.clinic.clinicCode ?? prior.clinic.code) : null;
-}
-
-async function upsertOrder(record: OrderRecord, code: string | null) {
-  let clinicId: string | null = null;
-  let commissionPct = 0;
-  let commission = 0;
-
-  if (code) {
-    const clinic = await findClinicByCode(code);
-    if (clinic) {
-      clinicId = clinic.id;
-      // The clinic's rate, but only for orders placed once it was active.
-      ({ commissionPct, commission } = await orderCommission(clinic, record.total, record.shopifyCreatedAt));
-    }
-  }
-
+  const link = await resolveOrderLink(existing, record.clinicCode);
   const update = {
     status: record.status,
     total: record.total,
-    clinicId,
-    commissionPct,
-    commission,
+    ...link,
+    ...(await commissionForLink(link.clinicId, record.total, record.shopifyCreatedAt)),
   };
 
-  try {
-    await prisma.order.upsert({
-      where: { shopifyId: record.shopifyId },
-      create: {
+  if (existing) {
+    await prisma.order.update({ where: { shopifyId: record.shopifyId }, data: update });
+  } else {
+    await prisma.order.create({
+      data: {
         shopifyId: record.shopifyId,
         number: record.number,
-        customerKey: record.customerKey,
         lineItems: record.lineItems as never,
         shopifyCreatedAt: record.shopifyCreatedAt,
         items: record.items,
         ...update,
       },
-      update,
-    });
-  } catch (error) {
-    if (!isUniqueViolation(error)) throw error;
-    // Concurrent webhook / pull inserted the same shopifyId — update, don't dup.
-    await prisma.order.update({
-      where: { shopifyId: record.shopifyId },
-      data: update,
     });
   }
+  return { clinicId: link.clinicId };
+}
 
-  return { clinicId };
+async function upsertOrder(record: OrderRecord) {
+  try {
+    return await saveOrder(record);
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error;
+    // Concurrent webhook / pull inserted the same shopifyId — now it's an update.
+    return saveOrder(record);
+  }
 }
 
 export async function ingestOrders(
   raw: ShopifyOrder[],
   source: IngestSource,
 ): Promise<OrderIngestResult> {
-  // Process oldest → newest so an earlier code is available to later code-less
-  // orders from the same customer within this batch.
   const records = raw
     .map(transformOrder)
     .sort((a, b) => a.shopifyCreatedAt.getTime() - b.shopifyCreatedAt.getTime());
 
   const event = source === "webhook" ? "orders/ingest" : "orders/sync";
-  const lastCodeByCustomer = new Map<string, string>();
   let withClinic = 0;
   let withoutClinic = 0;
   const errors: { shopifyId: string; error: string }[] = [];
 
   for (const record of records) {
-    const emailKey = record.customerKey;
-
-    // Own code wins and refreshes the sticky map; otherwise fall back to the
-    // customer's last-used code (in-batch, then durable DB lookup).
-    let code = record.clinicCode;
-    if (code && emailKey) {
-      lastCodeByCustomer.set(emailKey, code);
-    } else if (!code && emailKey) {
-      code = lastCodeByCustomer.get(emailKey) ?? (await lastCodeFromDb(emailKey));
-    }
-
     try {
-      const { clinicId } = await upsertOrder(record, code);
-      if (clinicId) {
-        withClinic++;
-        if (emailKey && code) lastCodeByCustomer.set(emailKey, code);
-      } else {
-        withoutClinic++;
-      }
+      const { clinicId } = await upsertOrder(record);
+      if (clinicId) withClinic++;
+      else withoutClinic++;
 
       await prisma.webhookLog.create({
         data: {

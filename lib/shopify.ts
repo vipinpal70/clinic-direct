@@ -256,6 +256,30 @@ async function fetchAllPaged<T>(
   return out;
 }
 
+/**
+ * Only the fields that carry an order's clinic code, for up to 250 order ids.
+ * No customer data is requested. Orders Shopify no longer returns (deleted, or
+ * older than the app may read) are simply missing from the result.
+ */
+export async function fetchOrderCodeFields(
+  ids: string[],
+): Promise<Pick<ShopifyOrder, "id" | "note_attributes" | "tags">[]> {
+  if (ids.length === 0) return [];
+  const params = new URLSearchParams({
+    ids: ids.join(","),
+    status: "any",
+    limit: PAGE_SIZE,
+    fields: "id,note_attributes,tags",
+  });
+  const res = await shopifyGet(`orders.json?${params.toString()}`);
+  if (!res.ok) {
+    throw new ShopifyApiError(res.status, `Shopify orders request failed (${res.status})`);
+  }
+  const json = (await res.json()) as { orders?: ShopifyOrder[] };
+  await sleep(500); // stay under Shopify's rate limit between batches
+  return json.orders ?? [];
+}
+
 export function fetchAllCustomers(): Promise<ShopifyCustomer[]> {
   return fetchAllPaged<ShopifyCustomer>("customers", {});
 }

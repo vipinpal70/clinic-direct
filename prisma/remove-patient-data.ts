@@ -7,15 +7,14 @@
  * 1. Deletes non-clinic customer rows (tag "client") from `clinics`, unless an
  *    order, commission or invoice points at one (those are listed instead).
  *    Clinics without a clinic code are listed for review, not deleted.
- * 2. Orders: stores the hashed shopper key (for sticky clinic codes), then
- *    clears customerName and customerEmail.
+ * 2. Orders: clears customerName, customerEmail and customerKey (a hashed email).
  * 3. Audit (webhook_events): strips patient data from stored payloads, drops
  *    raw bodies, and removes the old `clients` list from stored responses.
  * 4. webhook_logs: drops stored payloads.
  * Safe to run more than once.
  */
 import { PrismaClient, type Prisma } from "@prisma/client";
-import { customerKey, redactWebhookPayload } from "../lib/pii";
+import { redactWebhookPayload } from "../lib/pii";
 
 const prisma = new PrismaClient();
 const APPLY = process.argv.includes("--apply");
@@ -58,15 +57,16 @@ async function scrubOrders() {
     OR: [
       { customerName: { not: null } },
       { customerEmail: { not: null } },
+      { customerKey: { not: null } },
     ],
   };
   const total = await prisma.order.count({ where });
-  console.log(`\n2. Orders holding a shopper name or email: ${total}`);
+  console.log(`\n2. Orders holding a shopper name, email or hashed email: ${total}`);
   if (!APPLY) return;
   for (;;) {
     const rows = await prisma.order.findMany({
       where,
-      select: { id: true, customerEmail: true, customerKey: true },
+      select: { id: true },
       take: BATCH,
     });
     if (rows.length === 0) break;
@@ -74,7 +74,7 @@ async function scrubOrders() {
       await prisma.order.update({
         where: { id: o.id },
         data: {
-          customerKey: o.customerKey ?? customerKey(o.customerEmail),
+          customerKey: { unset: true },
           customerName: { unset: true },
           customerEmail: { unset: true },
         },

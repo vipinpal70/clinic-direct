@@ -163,7 +163,9 @@ model Order {
   items           Int         @default(1)
   customerName    String?     // legacy — no longer written; patient data isn't kept (prisma/remove-patient-data.ts clears it)
   customerEmail   String?     // legacy — as above
-  customerKey     String?     // hashed shopper email (lib/pii.ts), only to reuse their clinic code on later orders
+  customerKey     String?     // legacy — as above
+  clinicCode      String?     // clinic code read from the order itself, even if no clinic matches it
+  clinicLink      String?     // how clinicId was decided: payload | manual | none; unset = not checked yet (lib/order-link.ts)
   lineItems       Json?       // Raw Shopify line items
   refundAmount    Float?
   notes           String?
@@ -174,7 +176,7 @@ model Order {
   @@index([clinicId])
   @@index([status])
   @@index([shopifyCreatedAt])
-  @@index([customerKey])
+  @@index([clinicLink])
   @@map("orders")
 }
 
@@ -322,6 +324,25 @@ model WebhookLog {
   @@map("webhook_logs")
 }
 
+// Progress and result of a background sync. One row per kind of sync
+// (id = "orders"), reused by every run. See lib/order-sync-job.ts.
+model SyncJob {
+  id          String    @id @map("_id")
+  runId       String    // identifies the current run; an older run stops when it changes
+  status      String    // running | done | failed
+  preview     Boolean   @default(false)
+  processed   Int       @default(0)
+  total       Int       @default(0)
+  result      Json?
+  error       String?
+  startedBy   String
+  startedAt   DateTime
+  heartbeatAt DateTime  // updated while running; if it stops, the run was interrupted
+  finishedAt  DateTime?
+
+  @@map("sync_jobs")
+}
+
 // Raw capture of EVERY inbound webhook HTTP request — one row per delivery,
 // append-only, written before any auth/parse check can reject it (see
 // lib/webhook-capture.ts). `WebhookLog` above records processing outcome per
@@ -339,7 +360,7 @@ model WebhookEvent {
   apiVersion     String?   // X-Shopify-API-Version — decides the payload shape
   triggeredAt    DateTime? // X-Shopify-Triggered-At
   headers        Json?     // allow-listed headers; secrets stored as "[redacted]"
-  payload        Json?     // parsed JSON body, exactly as received
+  payload        Json?     // parsed JSON body, with patient data hidden (lib/pii.ts)
   rawBody        String?   // only when the body isn't valid JSON or is too large to store parsed
   bodyBytes      Int       @default(0)
   resourceId     String?   // top-level `id` of a single-object payload
@@ -357,6 +378,7 @@ model WebhookEvent {
   @@index([topic, receivedAt])
   @@index([status])
   @@index([webhookId])
+  @@index([resourceId])
   @@index([receivedAt])
   @@map("webhook_events")
 }

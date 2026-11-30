@@ -1,20 +1,8 @@
-import crypto from "crypto";
+import { isClinicCodeAttribute } from "./shopify-transform";
 
-// Patient (shopper) data is not kept. Clinics are stored in full; for everyone
-// else we keep only what's needed to link orders to clinics.
-// Pure module with no app imports, so one-off scripts can use it too.
-
-/**
- * Stable pseudonymous key for a shopper's email, used only to reuse the clinic
- * code from their earlier order ("sticky" clinic). It is not reversible, but
- * anyone who already knows an email can recompute it, so treat it as personal
- * data too — just not readable.
- */
-export function customerKey(email?: string | null): string | null {
-  const normalised = (email ?? "").trim().toLowerCase();
-  if (!normalised) return null;
-  return crypto.createHash("sha256").update(`clinic-direct:customer:${normalised}`).digest("hex");
-}
+// Patient (shopper) data is not kept. Clinics are stored in full; orders keep
+// only purchase details and their clinic code.
+// Only imports pure modules, so one-off scripts can use it too.
 
 const REDACTED = "[redacted]";
 
@@ -30,12 +18,18 @@ function blank(value: unknown): unknown {
   return value; // booleans
 }
 
-/** Order fields that describe the shopper rather than the purchase. */
+/**
+ * Order fields hidden wherever they appear: the shopper's details, links and
+ * tokens that open their order page, and free-form data that can hold either.
+ */
 const ORDER_PERSONAL_KEYS = new Set([
   "customer",
   "billing_address",
   "shipping_address",
+  "destination",
   "client_details",
+  "payment_details",
+  "receipt",
   "email",
   "contact_email",
   "phone",
@@ -43,6 +37,15 @@ const ORDER_PERSONAL_KEYS = new Set([
   "note",
   "landing_site",
   "referring_site",
+  "order_status_url",
+  "token",
+  "cart_token",
+  "checkout_token",
+  "tracking_number",
+  "tracking_numbers",
+  "tracking_url",
+  "tracking_urls",
+  "properties",
 ]);
 
 /** Customer fields kept for a patient: nothing that identifies the person. */
@@ -57,10 +60,30 @@ const CUSTOMER_SAFE_KEYS = new Set([
   "verified_email",
 ]);
 
-function redactOrder(order: unknown): unknown {
-  if (!order || typeof order !== "object" || Array.isArray(order)) return order;
+/** Note attributes can hold anything (e.g. "Customer Email"): keep only the clinic code. */
+function redactNoteAttributes(value: unknown): unknown {
+  if (!Array.isArray(value)) return blank(value);
+  return value.map((a) =>
+    a && typeof a === "object" && "name" in a
+      ? isClinicCodeAttribute(a.name)
+        ? a
+        : { ...(blank(a) as object), name: a.name }
+      : blank(a),
+  );
+}
+
+function redactOrder(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactOrder);
+  if (!value || typeof value !== "object") return value;
   return Object.fromEntries(
-    Object.entries(order as Record<string, unknown>).map(([k, v]) => [k, ORDER_PERSONAL_KEYS.has(k) ? blank(v) : v]),
+    Object.entries(value as Record<string, unknown>).map(([k, v]) => [
+      k,
+      k === "note_attributes"
+        ? redactNoteAttributes(v)
+        : ORDER_PERSONAL_KEYS.has(k)
+          ? blank(v)
+          : redactOrder(v),
+    ]),
   );
 }
 

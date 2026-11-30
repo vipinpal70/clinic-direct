@@ -113,7 +113,7 @@ export default async function WebhookEventPage({
           title={event.payload !== null && event.payload !== undefined ? "Payload" : "Raw body"}
           description={
             event.payload !== null && event.payload !== undefined
-              ? "Parsed JSON body, exactly as received."
+              ? "Parsed JSON body. Patient details, private links and tokens are hidden."
               : "The body was not valid JSON or was too large to store parsed, so it was kept as text (first 100 KB)."
           }
           actions={<CopyButton text={body} label="Copy payload" />}

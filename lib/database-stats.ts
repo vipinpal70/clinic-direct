@@ -10,6 +10,7 @@ const COLLECTIONS = [
   "audit_logs",
   "webhook_logs",
   "webhook_events",
+  "sync_jobs",
 ] as const;
 
 interface CollStats {

@@ -8,8 +8,8 @@ import type { ShopifyOrder } from "@/lib/shopify-transform";
 // Ingests Shopify order(s), reduces each to the lean order structure, and links
 // it to a clinic by clinic code. Every order is stored — nothing is skipped.
 //
-// Sticky clinic code: a customer's first order carries a clinic code; if a later
-// order omits it, we reuse that customer's last-used code. A new code overrides.
+// Only the order's own clinic code is used. An order without one stays unlinked
+// until an admin links it on the Orders page (see lib/order-link.ts).
 //
 // The mapping / linking / commission logic is shared with the admin API pull —
 // see lib/shopify-ingest.ts.

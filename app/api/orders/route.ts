@@ -72,6 +72,7 @@ export async function POST(req: NextRequest) {
         ...input,
         lineItems: input.lineItems as Prisma.InputJsonValue | undefined,
         shopifyCreatedAt: placedAt,
+        clinicLink: "manual",
         commissionPct,
         commission,
       },

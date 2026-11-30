@@ -26,6 +26,7 @@ export function OrderFilters({
 
   function pushParams(next: Record<string, string | null>) {
     const params = new URLSearchParams(searchParams.toString());
+    params.delete("page"); // any filter change starts from the first page
     for (const [key, value] of Object.entries(next)) {
       if (value) params.set(key, value);
       else params.delete(key);
@@ -75,6 +76,21 @@ export function OrderFilters({
           {clinics.map((c) => (
             <SelectItem key={c.id} value={c.id}>{displayClinicCode(c)} · {c.name}</SelectItem>
           ))}
+        </SelectContent>
+      </Select>
+
+      <Select
+        value={searchParams.get("link") ?? "all"}
+        onValueChange={(v) => pushParams({ link: v === "all" ? null : v })}
+      >
+        <SelectTrigger className="h-8 w-40 text-xs" aria-label="Clinic link">
+          <SelectValue placeholder="Clinic link" />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="all">All links</SelectItem>
+          <SelectItem value="unlinked">Not linked</SelectItem>
+          <SelectItem value="payload">Linked from order</SelectItem>
+          <SelectItem value="manual">Linked manually</SelectItem>
         </SelectContent>
       </Select>
     </div>

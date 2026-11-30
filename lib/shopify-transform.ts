@@ -3,8 +3,6 @@
 // these are reused by the clinic-data / clinic-order-data webhooks and are safe
 // to unit-test or run offline against the LIST CUSTOMERS / LIST ORDERS dumps.
 
-import { customerKey } from "./pii";
-
 // ─── Shopify payload shapes (only the fields we read) ─────────────
 
 export interface ShopifyAddress {
@@ -102,15 +100,23 @@ export interface CustomerRecord {
   shopifyCustomerId: string;
 }
 
+/**
+ * What an order says about its clinic code.
+ *   known false        the payload left out the fields that carry a code
+ *   known true + null  checked: no usable code
+ */
+export interface ClinicCodeRead {
+  known: boolean;
+  code: string | null;
+}
+
 export interface OrderRecord {
   shopifyId: string;
   number: string;
-  clinicCode: string | null;
+  clinicCode: ClinicCodeRead;
   status: OrderStatus;
   total: number;
   items: number;
-  /** Hashed shopper email — the shopper's name and email are not kept. */
-  customerKey: string | null;
   lineItems: { title: string; sku: string; quantity: number; price: string }[];
   shopifyCreatedAt: Date;
 }
@@ -300,23 +306,53 @@ export function transformCustomer(customer: ShopifyCustomer): CustomerRecord {
 // ─── Order helpers ────────────────────────────────────────────────
 
 /**
- * Finds the clinic code attached to an order: first the `clinic_code` note
- * attribute, then a `clinic_id_<code>` entry in the order tags. Returns null
- * when the order carries no clinic code of its own.
+ * True for any spelling of the clinic-code attribute seen in Shopify orders:
+ * "Clinic code", "clinic_code", "Clinic Code:", "clinicCode"…
  */
-export function extractClinicCode(order: ShopifyOrder): string | null {
-  const attr = order.note_attributes?.find(
-    (a) => a.name?.toLowerCase() === "clinic_code",
-  );
-  if (attr?.value?.trim()) return attr.value.trim().toUpperCase();
+export function isClinicCodeAttribute(name: unknown): boolean {
+  return typeof name === "string" && name.toLowerCase().replace(/[^a-z0-9]/g, "") === "cliniccode";
+}
 
-  for (const tag of parseTags(order.tags)) {
-    if (tag.startsWith("clinic_id_")) {
-      const code = tag.slice("clinic_id_".length).trim();
-      if (code) return code.toUpperCase();
-    }
-  }
-  return null;
+/**
+ * Reads the clinic code an order carries: the clinic-code note attribute first,
+ * then a `clinic_id_<code>` tag. Only the order's own data is used. Two
+ * different codes in the same place are ambiguous, so neither is used and an
+ * admin can link the order by hand. Accepts unknown input because it also reads
+ * stored payloads.
+ */
+export function readClinicCode(order: unknown): ClinicCodeRead {
+  if (!order || typeof order !== "object") return { known: false, code: null };
+  const { note_attributes: attributes, tags } = order as Record<string, unknown>;
+
+  const usable = (values: unknown[]) => [
+    ...new Set(
+      values
+        .map((v) =>
+          typeof v === "string" || typeof v === "number" ? normaliseClinicCode(String(v)) : null,
+        )
+        .filter((code): code is string => code !== null),
+    ),
+  ];
+  const decide = (codes: string[]): ClinicCodeRead => ({
+    known: true,
+    code: codes.length === 1 ? codes[0] : null,
+  });
+
+  const fromAttributes = usable(
+    (Array.isArray(attributes) ? attributes : [])
+      .filter((a) => isClinicCodeAttribute(a?.name))
+      .map((a) => a.value),
+  );
+  if (fromAttributes.length > 0) return decide(fromAttributes);
+
+  const fromTags = usable(
+    (typeof tags === "string" ? parseTags(tags) : [])
+      .filter((tag) => tag.startsWith("clinic_id_"))
+      .map((tag) => tag.slice("clinic_id_".length)),
+  );
+  if (fromTags.length > 0) return decide(fromTags);
+
+  return { known: Array.isArray(attributes), code: null };
 }
 
 export function deriveOrderStatus(order: ShopifyOrder): OrderStatus {
@@ -329,8 +365,6 @@ export function deriveOrderStatus(order: ShopifyOrder): OrderStatus {
 
 /** Reduce a raw Shopify order to the lean record we store. */
 export function transformOrder(order: ShopifyOrder): OrderRecord {
-  const customer = order.customer ?? undefined;
-
   const lineItems = (order.line_items ?? []).map((li) => ({
     title: li.title ?? li.name ?? "",
     sku: li.sku ?? "",
@@ -341,11 +375,10 @@ export function transformOrder(order: ShopifyOrder): OrderRecord {
   return {
     shopifyId: String(order.id),
     number: order.name ?? String(order.id),
-    clinicCode: extractClinicCode(order),
+    clinicCode: readClinicCode(order),
     status: deriveOrderStatus(order),
     total: parseFloat(order.total_price ?? "0") || 0,
     items: order.line_items?.length ?? lineItems.length,
-    customerKey: customerKey(order.email ?? order.contact_email ?? customer?.email),
     lineItems,
     shopifyCreatedAt: order.created_at ? new Date(order.created_at) : new Date(),
   };
