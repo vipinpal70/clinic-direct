@@ -1,18 +1,31 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { computeCommission } from "@/lib/commission";
 import { commissionForLink, ORDER_LINK_SELECT, resolveOrderLink } from "@/lib/order-link";
-import { fetchOrderCodeFields, shopifyConfigured } from "@/lib/shopify";
-import { readClinicCode, type ClinicCodeRead } from "@/lib/shopify-transform";
+import { fetchOrdersForSync, shopifyConfigured } from "@/lib/shopify";
+import {
+  isStaleOrder,
+  orderDetails,
+  readClinicCode,
+  type ClinicCodeRead,
+  type ShopifyOrder,
+} from "@/lib/shopify-transform";
 
-// Re-checks every stored order against the clinics we have. Used by the "Start
-// synchronization" button (lib/order-sync-job.ts) and prisma/sync-orders.ts.
+// Re-checks stored orders: refreshes their details (products, quantities,
+// totals, payment and shipping status) and links them to the right clinic. Used
+// by "Start synchronization" (lib/order-sync-job.ts), "Sync this order" on the
+// order page, and prisma/sync-orders.ts.
 //
-// Where an order's code comes from, best first:
-//   1. Shopify, asking only for the fields that carry the code
-//   2. the code saved on the order when it was last received
+// Where the data comes from, best first:
+//   1. Shopify, asking only for the fields we use (never names, emails,
+//      phone numbers or addresses)
+//   2. for the clinic code: the one saved when the order was last received
 //   3. a stored Audit request whose Shopify signature was valid (unsigned ones
 //      could be forged, so they are never used)
-// If none is available the order is left exactly as it is ("not verified").
-// Commission is only recalculated on orders whose clinic changes.
+// Whatever isn't available is left exactly as it is.
+//
+// Commission is recalculated when an order's clinic changes. If only its total
+// changes, it keeps the rate already saved on the order.
 
 const BATCH = 100;
 const MAX_LISTED = 200;
@@ -25,36 +38,41 @@ export interface OrderSyncChange {
 
 export interface OrderSyncResult {
   checked: number;
+  detailsUpdated: number;
   linked: number;
   moved: number;
   unlinked: number;
+  /** Orders whose clinic stayed the same. */
   unchanged: number;
   manualKept: number;
   /** Checked, and the order carries no usable clinic code. */
   withoutCode: number;
   /** The order has a code, but no clinic uses it. */
   unmatchedCode: number;
-  /** No source for the code, so the order was left as it was. */
+  /** No source for the code, so the link was left as it was. */
   notVerified: number;
   failed: number;
   unmatchedCodes: Record<string, number>;
-  /** First MAX_LISTED changes; every applied change is also in the audit log. */
+  /** First MAX_LISTED clinic changes; every applied one is also in the audit log. */
   changes: OrderSyncChange[];
   warnings: string[];
+}
+
+interface StartedBy {
+  id?: string | null;
+  email: string;
 }
 
 export interface OrderSyncOptions {
   /** false = preview: work everything out, write nothing. */
   apply: boolean;
-  startedBy: { id?: string | null; email: string };
+  startedBy: StartedBy;
   onProgress?: (processed: number, total: number) => Promise<void>;
 }
 
-const UNKNOWN: ClinicCodeRead = { known: false, code: null };
-
-/** Newest trusted Audit payload per order that actually carries code fields. */
-async function codesFromAudit(shopifyIds: string[]): Promise<Map<string, ClinicCodeRead>> {
-  const found = new Map<string, ClinicCodeRead>();
+/** Newest trusted Audit payload per order that carries its code or details. */
+async function ordersFromAudit(shopifyIds: string[]): Promise<Map<string, ShopifyOrder>> {
+  const found = new Map<string, ShopifyOrder>();
   if (shopifyIds.length === 0) return found;
   const events = await prisma.webhookEvent.findMany({
     where: {
@@ -68,11 +86,125 @@ async function codesFromAudit(shopifyIds: string[]): Promise<Map<string, ClinicC
   });
   for (const e of events) {
     if (!e.resourceId || found.has(e.resourceId)) continue;
-    const read = readClinicCode(e.payload);
-    if (read.known) found.set(e.resourceId, read);
+    if (!readClinicCode(e.payload).known) continue;
+    found.set(e.resourceId, e.payload as unknown as ShopifyOrder);
   }
   return found;
 }
+
+const SYNC_SELECT = {
+  ...ORDER_LINK_SELECT,
+  id: true,
+  number: true,
+  total: true,
+  commissionPct: true,
+  shopifyCreatedAt: true,
+  shopifyUpdatedAt: true,
+} as const;
+
+interface OrderOutcome {
+  order: string;
+  read: ClinicCodeRead;
+  from: string | null;
+  link: { clinicId: string | null; clinicLink: string | null; clinicCode: string | null };
+  clinicChanged: boolean;
+  detailsChanged: boolean;
+}
+
+/** Work out, and optionally save, what one order should look like. */
+async function syncOrder(
+  id: string,
+  shopify: ShopifyOrder | undefined,
+  audit: ShopifyOrder | undefined,
+  { apply, startedBy, label }: {
+    apply: boolean;
+    startedBy: StartedBy;
+    label: (clinicId: string | null) => string | null;
+  },
+): Promise<OrderOutcome | null> {
+  // Read just before deciding, so a manual link or webhook that landed while a
+  // long sync was running is respected.
+  const order = await prisma.order.findUnique({ where: { id }, select: SYNC_SELECT });
+  if (!order) return null;
+
+  const newest = shopify ?? audit;
+  // A webhook may have saved something newer than what we fetched.
+  const stale = newest ? isStaleOrder(newest, order.shopifyUpdatedAt) : false;
+
+  const fetched = newest && !stale ? readClinicCode(newest) : null;
+  const useFetched = fetched?.known && (shopify !== undefined || !order.clinicLink);
+  const read: ClinicCodeRead = useFetched
+    ? fetched
+    : order.clinicLink
+      ? { known: true, code: order.clinicCode }
+      : { known: false, code: null };
+  const link = await resolveOrderLink(order, read);
+
+  // Nothing newer than what we have means nothing to refresh.
+  const details = newest && !stale ? orderDetails(newest) : null;
+  const detailsChanged =
+    details !== null &&
+    (!order.shopifyUpdatedAt ||
+      (details.shopifyUpdatedAt !== undefined &&
+        details.shopifyUpdatedAt.getTime() > order.shopifyUpdatedAt.getTime()));
+
+  const from = order.clinicId ?? null;
+  const clinicChanged = link.clinicId !== from;
+  const outcome: OrderOutcome = {
+    order: order.number,
+    read,
+    from,
+    link,
+    clinicChanged,
+    detailsChanged,
+  };
+
+  const linkInfoChanged =
+    link.clinicLink !== (order.clinicLink ?? null) ||
+    link.clinicCode !== (order.clinicCode ?? null);
+  if (!apply || (!clinicChanged && !detailsChanged && !linkInfoChanged)) return outcome;
+
+  const total = detailsChanged ? details.total : order.total;
+  const data: Prisma.OrderUncheckedUpdateInput = {
+    ...link,
+    ...(detailsChanged ? { ...details, lineItems: toJson(details.lineItems) } : {}),
+  };
+  if (clinicChanged) {
+    Object.assign(data, await commissionForLink(link.clinicId, total, order.shopifyCreatedAt));
+  } else if (total !== order.total) {
+    data.commission = computeCommission(total, order.commissionPct);
+  }
+  await prisma.order.update({ where: { id }, data });
+
+  if (clinicChanged) {
+    await prisma.auditLog.create({
+      data: {
+        userId: startedBy.id ?? undefined,
+        userEmail: startedBy.email,
+        action: "order.clinic.synced",
+        target: order.number,
+        prevValue: label(from) ?? "not linked",
+        newValue: label(link.clinicId) ?? "not linked",
+      },
+    });
+  }
+  return outcome;
+}
+
+/** undefined leaves the stored value alone. */
+function toJson(value: unknown): Prisma.InputJsonValue | undefined {
+  return value === undefined ? undefined : (value as Prisma.InputJsonValue);
+}
+
+async function clinicLabels() {
+  const clinics = await prisma.clinic.findMany({
+    select: { id: true, code: true, clinicCode: true },
+  });
+  const labels = new Map(clinics.map((c) => [c.id, c.clinicCode || c.code]));
+  return (id: string | null) => (id ? (labels.get(id) ?? id) : null);
+}
+
+const isShopifyId = (id: string) => /^\d+$/.test(id);
 
 export async function runOrderSync({
   apply,
@@ -81,6 +213,7 @@ export async function runOrderSync({
 }: OrderSyncOptions): Promise<OrderSyncResult> {
   const result: OrderSyncResult = {
     checked: 0,
+    detailsUpdated: 0,
     linked: 0,
     moved: 0,
     unlinked: 0,
@@ -94,12 +227,7 @@ export async function runOrderSync({
     changes: [],
     warnings: [],
   };
-
-  const clinics = await prisma.clinic.findMany({
-    select: { id: true, code: true, clinicCode: true },
-  });
-  const labels = new Map(clinics.map((c) => [c.id, c.clinicCode || c.code]));
-  const label = (id: string | null) => (id ? (labels.get(id) ?? id) : null);
+  const label = await clinicLabels();
 
   let useShopify = shopifyConfigured();
   if (!useShopify) {
@@ -115,18 +243,16 @@ export async function runOrderSync({
       orderBy: { id: "asc" },
       take: BATCH,
       ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
-      select: { id: true, shopifyId: true, clinicLink: true },
+      select: { id: true, shopifyId: true, clinicLink: true, shopifyUpdatedAt: true },
     });
     if (batch.length === 0) break;
     cursor = batch[batch.length - 1].id;
 
-    let fromShopify = new Map<string, ClinicCodeRead>();
+    let fromShopify = new Map<string, ShopifyOrder>();
     if (useShopify) {
       try {
-        const ids = batch.map((o) => o.shopifyId).filter((id) => /^\d+$/.test(id));
-        fromShopify = new Map(
-          (await fetchOrderCodeFields(ids)).map((o) => [String(o.id), readClinicCode(o)]),
-        );
+        const ids = batch.map((o) => o.shopifyId).filter(isShopifyId);
+        fromShopify = new Map((await fetchOrdersForSync(ids)).map((o) => [String(o.id), o]));
       } catch (error) {
         useShopify = false;
         result.warnings.push(
@@ -136,81 +262,46 @@ export async function runOrderSync({
         );
       }
     }
-    const fromAudit = await codesFromAudit(
+    const fromAudit = await ordersFromAudit(
       batch
-        .filter((o) => !o.clinicLink && !fromShopify.get(o.shopifyId)?.known)
+        .filter((o) => !fromShopify.has(o.shopifyId) && (!o.clinicLink || !o.shopifyUpdatedAt))
         .map((o) => o.shopifyId),
     );
 
     for (const { id, shopifyId } of batch) {
       result.checked++;
       try {
-        // Re-read just before deciding, so a manual link or webhook that landed
-        // while this was running is respected.
-        const order = await prisma.order.findUnique({
-          where: { id },
-          select: { ...ORDER_LINK_SELECT, number: true, total: true, shopifyCreatedAt: true },
+        const outcome = await syncOrder(id, fromShopify.get(shopifyId), fromAudit.get(shopifyId), {
+          apply,
+          startedBy,
+          label,
         });
-        if (!order) continue;
+        if (!outcome) continue;
+        const { read, from, link } = outcome;
 
-        const shopify = fromShopify.get(shopifyId);
-        const read: ClinicCodeRead = shopify?.known
-          ? shopify
-          : order.clinicLink
-            ? { known: true, code: order.clinicCode }
-            : (fromAudit.get(shopifyId) ?? UNKNOWN);
-
-        const next = await resolveOrderLink(order, read);
-        const before = order.clinicId ?? null;
-        const clinicChanged = next.clinicId !== before;
-
-        if (clinicChanged) {
-          if (!before) result.linked++;
-          else if (next.clinicId) result.moved++;
+        if (outcome.detailsChanged) result.detailsUpdated++;
+        if (outcome.clinicChanged) {
+          if (!from) result.linked++;
+          else if (link.clinicId) result.moved++;
           else result.unlinked++;
           if (result.changes.length < MAX_LISTED) {
-            result.changes.push({ order: order.number, from: label(before), to: label(next.clinicId) });
+            result.changes.push({
+              order: outcome.order,
+              from: label(from),
+              to: label(link.clinicId),
+            });
           }
         } else {
           result.unchanged++;
         }
-        if (next.clinicLink === "manual") result.manualKept++;
+
+        if (link.clinicLink === "manual") result.manualKept++;
         else if (!read.known) result.notVerified++;
-        else if (!next.clinicCode) result.withoutCode++;
-        else if (!next.clinicId) {
+        else if (!link.clinicCode) result.withoutCode++;
+        else if (!link.clinicId) {
           result.unmatchedCode++;
-          result.unmatchedCodes[next.clinicCode] = (result.unmatchedCodes[next.clinicCode] ?? 0) + 1;
-        }
-
-        if (!apply) continue;
-        if (
-          !clinicChanged &&
-          next.clinicLink === (order.clinicLink ?? null) &&
-          next.clinicCode === (order.clinicCode ?? null)
-        ) {
-          continue;
-        }
-
-        await prisma.order.update({
-          where: { id },
-          data: {
-            ...next,
-            ...(clinicChanged
-              ? await commissionForLink(next.clinicId, order.total, order.shopifyCreatedAt)
-              : {}),
-          },
-        });
-        if (clinicChanged) {
-          await prisma.auditLog.create({
-            data: {
-              userId: startedBy.id ?? undefined,
-              userEmail: startedBy.email,
-              action: "order.clinic.synced",
-              target: order.number,
-              prevValue: label(before) ?? "not linked",
-              newValue: label(next.clinicId) ?? "not linked",
-            },
-          });
+          result.unmatchedCodes[link.clinicCode] =
+            (result.unmatchedCodes[link.clinicCode] ?? 0) + 1;
         }
       } catch (error) {
         result.failed++;
@@ -224,4 +315,42 @@ export async function runOrderSync({
   }
 
   return result;
+}
+
+export interface SingleOrderSync {
+  source: "shopify" | "audit";
+  detailsChanged: boolean;
+  clinicChanged: boolean;
+}
+
+/**
+ * Sync one order now. Falls back to Audit only when Shopify isn't set up or no
+ * longer returns the order; a Shopify error is thrown so the admin sees it.
+ * Returns null when there is no data to sync from.
+ */
+export async function syncSingleOrder(
+  order: { id: string; shopifyId: string },
+  startedBy: StartedBy,
+): Promise<SingleOrderSync | null> {
+  const shopify =
+    shopifyConfigured() && isShopifyId(order.shopifyId)
+      ? (await fetchOrdersForSync([order.shopifyId])).find((o) => String(o.id) === order.shopifyId)
+      : undefined;
+  const audit = shopify
+    ? undefined
+    : (await ordersFromAudit([order.shopifyId])).get(order.shopifyId);
+  if (!shopify && !audit) return null;
+
+  const outcome = await syncOrder(order.id, shopify, audit, {
+    apply: true,
+    startedBy,
+    label: await clinicLabels(),
+  });
+  return (
+    outcome && {
+      source: shopify ? "shopify" : "audit",
+      detailsChanged: outcome.detailsChanged,
+      clinicChanged: outcome.clinicChanged,
+    }
+  );
 }

@@ -1,7 +1,12 @@
-import { isClinicCodeAttribute } from "./shopify-transform";
+import {
+  isClinicCodeAttribute,
+  normaliseClinicCode,
+  parseCustomerNote,
+} from "./shopify-transform";
 
-// Patient (shopper) data is not kept. Clinics are stored in full; orders keep
-// only purchase details and their clinic code.
+// Patient (shopper) data is not kept. Clinics are kept, except that their note
+// shows only known business lines (it can hold bank details); orders keep only
+// purchase details and their clinic code.
 // Only imports pure modules, so one-off scripts can use it too.
 
 const REDACTED = "[redacted]";
@@ -87,15 +92,47 @@ function redactOrder(value: unknown): unknown {
   );
 }
 
-/** True when a customer note carries a "Clinic code: X" line with a value. */
-function noteHasClinicCode(note: unknown): boolean {
-  return typeof note === "string" && /^\s*clinic code\s*:\s*\S/im.test(note);
+/** True when the note has a usable clinic code — the same rule ingest uses. */
+function noteHasClinicCode(note: unknown): note is string {
+  return (
+    typeof note === "string" &&
+    normaliseClinicCode(parseCustomerNote(note).clinicCode) !== null
+  );
+}
+
+/** Note lines kept in Audit. Everything else is hidden, whatever it is called. */
+const SAFE_NOTE_KEYS = new Set([
+  "clinic code",
+  "clinic address",
+  "address",
+  "legal business name",
+  "registered business name",
+  "business name",
+  "vat number",
+  "accepted terms of service",
+]);
+
+/** Hide every note value except known business lines; labels are kept. */
+function redactClinicNote(note: string): string {
+  return note
+    .split(/(\r\n|\r|\n)/)
+    .map((part) => {
+      if (!part.trim()) return part; // line breaks and blank lines
+      const idx = part.indexOf(":");
+      if (idx === -1) return REDACTED;
+      const label = part.slice(0, idx);
+      const key = label.trim().toLowerCase().replace(/\s+/g, " ");
+      if (SAFE_NOTE_KEYS.has(key)) return part;
+      // A label with digits or of unusual length may itself be the value.
+      return /\d/.test(label) || label.length > 60 ? REDACTED : `${label}: ${REDACTED}`;
+    })
+    .join("");
 }
 
 function redactCustomer(customer: unknown): unknown {
   if (!customer || typeof customer !== "object" || Array.isArray(customer)) return customer;
   const c = customer as Record<string, unknown>;
-  if (noteHasClinicCode(c.note)) return customer; // a clinic — keep in full
+  if (noteHasClinicCode(c.note)) return { ...c, note: redactClinicNote(c.note) };
   return Object.fromEntries(Object.entries(c).map(([k, v]) => [k, CUSTOMER_SAFE_KEYS.has(k) ? v : blank(v)]));
 }
 

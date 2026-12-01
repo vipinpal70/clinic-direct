@@ -15,6 +15,15 @@ const TOKEN_SAFETY_WINDOW_MS = 60_000;
 const MAX_PAGES = 20;
 const PAGE_SIZE = "250";
 
+const ORDER_SYNC_FIELDS = [
+  "id", "name", "created_at", "updated_at", "cancelled_at",
+  "note_attributes", "tags", "source_name",
+  "financial_status", "fulfillment_status",
+  "currency", "total_price", "current_total_price", "subtotal_price",
+  "total_discounts", "total_tax", "taxes_included", "total_shipping_price_set",
+  "line_items",
+].join(",");
+
 export class ShopifyConfigError extends Error {}
 export class ShopifyApiError extends Error {
   status: number;
@@ -257,19 +266,17 @@ async function fetchAllPaged<T>(
 }
 
 /**
- * Only the fields that carry an order's clinic code, for up to 250 order ids.
- * No customer data is requested. Orders Shopify no longer returns (deleted, or
- * older than the app may read) are simply missing from the result.
+ * The order fields the sync uses, for up to 250 order ids. Names, emails, phone
+ * numbers and addresses are never requested. Orders Shopify no longer returns
+ * (deleted, or older than the app may read) are simply missing from the result.
  */
-export async function fetchOrderCodeFields(
-  ids: string[],
-): Promise<Pick<ShopifyOrder, "id" | "note_attributes" | "tags">[]> {
+export async function fetchOrdersForSync(ids: string[]): Promise<ShopifyOrder[]> {
   if (ids.length === 0) return [];
   const params = new URLSearchParams({
     ids: ids.join(","),
     status: "any",
     limit: PAGE_SIZE,
-    fields: "id,note_attributes,tags",
+    fields: ORDER_SYNC_FIELDS,
   });
   const res = await shopifyGet(`orders.json?${params.toString()}`);
   if (!res.ok) {

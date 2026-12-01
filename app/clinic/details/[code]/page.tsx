@@ -6,6 +6,16 @@ import { useSearchParams } from "next/navigation";
 interface ClinicInfo {
   name: string;
   detailsSubmitted: boolean;
+  /** Unconfirmed details from Shopify; only before the first submission. */
+  prefill?: {
+    bankDetails: {
+      accountHolderName: string;
+      bankName: string;
+      accountNumber: string;
+      sortCode: string;
+    };
+    vatId: string;
+  };
 }
 
 export default function ClinicDetailsPage({
@@ -29,6 +39,7 @@ export default function ClinicDetailsPage({
     sortCode: "",
   });
   const [vatId, setVatId] = useState("");
+  const [prefilled, setPrefilled] = useState(false);
 
   useEffect(() => {
     if (!token) return setState("invalid");
@@ -36,6 +47,13 @@ export default function ClinicDetailsPage({
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(({ data }: { data: ClinicInfo }) => {
         setInfo(data);
+        if (data.prefill) {
+          setBank(data.prefill.bankDetails);
+          setVatId(data.prefill.vatId);
+          setPrefilled(
+            Boolean(data.prefill.vatId) || Object.values(data.prefill.bankDetails).some(Boolean),
+          );
+        }
         setState(data.detailsSubmitted ? "done" : "ready");
       })
       .catch(() => setState("invalid"));
@@ -105,6 +123,13 @@ export default function ClinicDetailsPage({
           {info?.name} · Provide your bank and tax information so Clinic Direct
           can set up self-billed payments.
         </p>
+        {prefilled && (
+          <p className="mt-4 rounded-lg bg-[#EAF3DE] px-4 py-3 text-sm text-[#27500A]">
+            We&apos;ve filled in the details we already have. Please check each one
+            carefully, correct anything that&apos;s wrong and fill in anything
+            that&apos;s missing, then submit the form to confirm.
+          </p>
+        )}
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-6">

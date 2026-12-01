@@ -12,23 +12,20 @@ import { currency, displayClinicCode, relativeTime } from "@/lib/utils";
 import { paginate } from "@/lib/audit-query";
 import { isAdminRole } from "@/lib/roles";
 import { getSessionFromCookies } from "@/lib/session";
+import {
+  linkLabel,
+  money,
+  ORDER_STATUS_TONE,
+  parseLineItems,
+  unitCount,
+} from "@/lib/order-display";
 import { LinkClinicDialog, type ClinicOption } from "./link-clinic-dialog";
 import { OrderFilters } from "./order-filters";
+import { OrderRow } from "./order-row";
 import { SyncPanel } from "./sync-panel";
 
 export const metadata = { title: "Orders" };
 export const dynamic = "force-dynamic";
-
-const statusTone: Record<
-  string,
-  "success" | "warning" | "destructive" | "info" | "muted"
-> = {
-  fulfilled: "success",
-  processing: "info",
-  pending: "warning",
-  refunded: "destructive",
-  cancelled: "muted",
-};
 
 const PAGE_SIZE = 50;
 
@@ -46,21 +43,6 @@ interface Props {
 const NOT_LINKED: Prisma.OrderWhereInput = {
   OR: [{ clinicId: null }, { clinicId: { isSet: false } }],
 };
-
-/** How the order was linked, for the Clinic column. */
-function linkLabel(o: { clinicId: string | null; clinicLink: string | null; clinicCode: string | null }): {
-  tone: "success" | "info" | "warning" | "muted";
-  text: string;
-} {
-  if (!o.clinicId) {
-    return o.clinicCode
-      ? { tone: "warning", text: "Code not matched" }
-      : { tone: "warning", text: "Not linked" };
-  }
-  if (o.clinicLink === "manual") return { tone: "info", text: "Manual" };
-  if (o.clinicLink === "payload") return { tone: "success", text: "From order" };
-  return { tone: "muted", text: "Not checked" };
-}
 
 export default async function OrdersPage({ searchParams }: Props) {
   const params = await searchParams;
@@ -164,12 +146,13 @@ export default async function OrdersPage({ searchParams }: Props) {
               <thead>
                 <tr className="text-left text-xs text-muted-foreground border-b border-border">
                   <th className="font-medium px-5 py-2.5">Order</th>
+                  <th className="font-medium py-2.5">Products</th>
+                  <th className="font-medium py-2.5 pr-4 text-right">Qty</th>
                   <th className="font-medium py-2.5">Clinic</th>
                   <th className="font-medium py-2.5">Link</th>
-                  <th className="font-medium py-2.5">Items</th>
                   <th className="font-medium py-2.5 text-right">Total</th>
                   <th className="font-medium py-2.5 text-right">Commission</th>
-                  <th className="font-medium py-2.5">Status</th>
+                  <th className="font-medium py-2.5 pl-4">Status</th>
                   <th className="font-medium py-2.5 pr-5">Date</th>
                   {canEdit && (
                     <th className="font-medium py-2.5 pr-5">
@@ -181,17 +164,37 @@ export default async function OrdersPage({ searchParams }: Props) {
               <tbody className="divide-y divide-border">
                 {orders.length === 0 && (
                   <tr>
-                    <td colSpan={canEdit ? 9 : 8} className="py-12 text-center text-sm text-muted-foreground">
+                    <td colSpan={canEdit ? 10 : 9} className="py-12 text-center text-sm text-muted-foreground">
                       No orders match your filters.
                     </td>
                   </tr>
                 )}
-                {orders.map((o) => (
-                  <tr key={o.id} className="hover:bg-muted/40 transition-colors">
+                {orders.map((o) => {
+                  const items = parseLineItems(o.lineItems);
+                  const first = items[0];
+                  return (
+                  <OrderRow key={o.id} href={`/orders/${o.id}`}>
                     <td className="px-5 py-2.5">
-                      <span className="font-mono text-xs font-medium">
+                      <Link
+                        href={`/orders/${o.id}`}
+                        className="font-mono text-xs font-medium underline-offset-4 hover:underline"
+                      >
                         {o.number}
-                      </span>
+                      </Link>
+                    </td>
+                    <td className="min-w-[180px] max-w-[260px] py-2.5 pr-4">
+                      <div className="truncate text-xs font-medium" title={first?.title}>
+                        {first?.title ?? "—"}
+                      </div>
+                      {first && (
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {first.sku || "No SKU"}
+                          {items.length > 1 && ` · +${items.length - 1} more`}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-4 text-right tabular-nums">
+                      {items.length > 0 ? unitCount(items) : o.items}
                     </td>
                     <td className="py-2.5">
                       <div className="text-xs font-medium">{displayClinicCode(o.clinic) ?? "—"}</div>
@@ -205,15 +208,14 @@ export default async function OrdersPage({ searchParams }: Props) {
                         {linkLabel(o).text}
                       </StatusPill>
                     </td>
-                    <td className="py-2.5 tabular-nums">{o.items}</td>
                     <td className="py-2.5 text-right tabular-nums font-medium">
-                      {currency(o.total)}
+                      {money(o.total, o.currency)}
                     </td>
                     <td className="py-2.5 text-right tabular-nums text-muted-foreground">
-                      {currency(o.commission)}
+                      {money(o.commission, o.currency)}
                     </td>
-                    <td className="py-2.5">
-                      <StatusPill tone={statusTone[o.status] ?? "muted"}>
+                    <td className="py-2.5 pl-4 pr-4">
+                      <StatusPill tone={ORDER_STATUS_TONE[o.status] ?? "muted"}>
                         {o.status}
                       </StatusPill>
                     </td>
@@ -234,8 +236,9 @@ export default async function OrdersPage({ searchParams }: Props) {
                         )}
                       </td>
                     )}
-                  </tr>
-                ))}
+                  </OrderRow>
+                  );
+                })}
               </tbody>
             </table>
           </div>

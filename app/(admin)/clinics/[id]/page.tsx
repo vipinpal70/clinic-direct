@@ -20,6 +20,8 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { prisma } from "@/lib/prisma";
 import { detailsPath } from "@/lib/portal-token";
+import { hasBankDetails } from "@/lib/bank-details";
+import { cleanNoteValue } from "@/lib/shopify-transform";
 import { getClinicWithStats } from "@/lib/stats";
 import { currency, dateFmt, relativeTime } from "@/lib/utils";
 import { CLINIC_STATUS_LABEL, CLINIC_STATUS_TONE } from "@/lib/clinic-status";
@@ -42,6 +44,7 @@ export default async function ClinicProfilePage({ params }: Props) {
   const { id } = await params;
   const clinic = await getClinicWithStats(id);
   if (!clinic) notFound();
+  const showBankDraft = !clinic.detailsSubmittedAt && hasBankDetails(clinic.shopifyBankDetails);
 
   const clinicOrders = await prisma.order.findMany({
     where: { clinicId: clinic.id },
@@ -256,11 +259,17 @@ export default async function ClinicProfilePage({ params }: Props) {
             </SectionCard>
 
             <SectionCard
-              title="Submitted bank & tax details"
+              title={
+                showBankDraft
+                  ? "Bank & tax details from Shopify (not confirmed)"
+                  : "Submitted bank & tax details"
+              }
               description={
                 clinic.detailsSubmittedAt
                   ? `Received ${dateFmt(clinic.detailsSubmittedAt)}`
-                  : "The clinic has not submitted its details yet."
+                  : showBankDraft
+                    ? "Read from the Shopify customer note. Don't pay to these until the clinic has checked and submitted its form."
+                    : "The clinic has not submitted its details yet."
               }
             >
               {clinic.detailsSubmittedAt ? (
@@ -270,6 +279,14 @@ export default async function ClinicProfilePage({ params }: Props) {
                   <Field label="Account number" value={clinic.bankDetails?.accountNumber || "—"} />
                   <Field label="Sort code" value={clinic.bankDetails?.sortCode || "—"} />
                   <Field label="VAT number" value={clinic.taxExempt?.vatId || "—"} />
+                </div>
+              ) : showBankDraft ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-y-4 p-5">
+                  <Field label="Account holder" value={clinic.shopifyBankDetails?.accountHolderName || "—"} />
+                  <Field label="Bank name" value={clinic.shopifyBankDetails?.bankName || "—"} />
+                  <Field label="Account number" value={clinic.shopifyBankDetails?.accountNumber || "—"} />
+                  <Field label="Sort code" value={clinic.shopifyBankDetails?.sortCode || "—"} />
+                  <Field label="VAT number" value={cleanNoteValue(clinic.vatNumber) ?? "—"} />
                 </div>
               ) : (
                 <EmptyState message="No bank or tax details submitted yet." />
@@ -336,7 +353,9 @@ function OrderTable({ orders }: { orders: OrderRow[] }) {
           {orders.map((o) => (
             <tr key={o.id} className="hover:bg-muted/40">
               <td className="px-5 py-2.5 font-mono text-xs font-medium">
-                {o.number}
+                <Link href={`/orders/${o.id}`} className="underline-offset-4 hover:underline">
+                  {o.number}
+                </Link>
               </td>
               <td className="py-2.5 text-right tabular-nums">{currency(o.total)}</td>
               <td className="py-2.5 text-right tabular-nums text-muted-foreground">

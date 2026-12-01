@@ -3,6 +3,8 @@
 // these are reused by the clinic-data / clinic-order-data webhooks and are safe
 // to unit-test or run offline against the LIST CUSTOMERS / LIST ORDERS dumps.
 
+import { EMPTY_BANK_DETAILS, readBankLine, type BankDetailsFields } from "./bank-details";
+
 // ─── Shopify payload shapes (only the fields we read) ─────────────
 
 export interface ShopifyAddress {
@@ -38,7 +40,13 @@ export interface ShopifyLineItem {
   name?: string | null;
   sku?: string | null;
   quantity?: number | null;
+  current_quantity?: number | null;
   price?: string | null;
+  product_id?: number | string | null;
+  variant_id?: number | string | null;
+  variant_title?: string | null;
+  total_discount?: string | null;
+  discount_allocations?: { amount?: string | null }[] | null;
 }
 
 export interface ShopifyOrder {
@@ -49,6 +57,15 @@ export interface ShopifyOrder {
   tags?: string | null;
   note_attributes?: ShopifyNoteAttribute[] | null;
   total_price?: string | null;
+  current_total_price?: string | null;
+  subtotal_price?: string | null;
+  total_discounts?: string | null;
+  total_tax?: string | null;
+  taxes_included?: boolean | null;
+  total_shipping_price_set?: { shop_money?: { amount?: string | null } | null } | null;
+  currency?: string | null;
+  source_name?: string | null;
+  updated_at?: string | null;
   financial_status?: string | null;
   fulfillment_status?: string | null;
   cancelled_at?: string | null;
@@ -98,6 +115,8 @@ export interface CustomerRecord {
   businessName: string | null;
   vatNumber: string | null;
   shopifyCustomerId: string;
+  /** Unconfirmed, from the note. Must never be returned or logged. */
+  noteBankDetails: BankDetailsFields;
 }
 
 /**
@@ -110,14 +129,50 @@ export interface ClinicCodeRead {
   code: string | null;
 }
 
+export interface OrderLineItem {
+  productId: string | null;
+  variantId: string | null;
+  title: string;
+  variantTitle: string | null;
+  sku: string;
+  quantity: number;
+  /** Units left after refunds and edits; null when unknown. */
+  currentQuantity: number | null;
+  /** Price of one unit, before discounts. */
+  price: string;
+  /** This line's share of every discount on the order. */
+  discount: number;
+}
+
+/**
+ * Everything about an order that can change after it is placed. A field that is
+ * undefined wasn't in the payload, so the saved value is kept.
+ */
+export interface OrderDetails {
+  status: OrderStatus;
+  total: number;
+  items: number | undefined;
+  lineItems: OrderLineItem[] | undefined;
+  currency: string | null;
+  subtotal: number | null;
+  discountTotal: number | null;
+  taxTotal: number | null;
+  taxesIncluded: boolean | null;
+  shippingTotal: number | null;
+  currentTotal: number | null;
+  financialStatus: string | null;
+  fulfillmentStatus: string | null;
+  source: string | null;
+  cancelledAt: Date | null;
+  shopifyUpdatedAt: Date | undefined;
+}
+
 export interface OrderRecord {
   shopifyId: string;
   number: string;
   clinicCode: ClinicCodeRead;
-  status: OrderStatus;
-  total: number;
-  items: number;
-  lineItems: { title: string; sku: string; quantity: number; price: string }[];
+  /** null when the payload has no total (e.g. orders/delete sends only an id). */
+  details: OrderDetails | null;
   shopifyCreatedAt: Date;
 }
 
@@ -129,6 +184,13 @@ export interface ParsedNote {
   businessName: string | null;
   vatNumber: string | null;
   acceptedTerms: boolean;
+  bankDetails: BankDetailsFields;
+}
+
+/** Trimmed value, or null for blanks and placeholders such as "-" or "N/A". */
+export function cleanNoteValue(value?: string | null): string | null {
+  const v = (value ?? "").trim();
+  return /^([-–—_.\s]*|n\/?a|none|nil|null)$/i.test(v) ? null : v;
 }
 
 /**
@@ -143,15 +205,16 @@ export function parseCustomerNote(note?: string | null): ParsedNote {
     businessName: null,
     vatNumber: null,
     acceptedTerms: false,
+    bankDetails: { ...EMPTY_BANK_DETAILS },
   };
   if (!note) return result;
 
   for (const rawLine of note.split(/\r\n|\r|\n/)) {
     const idx = rawLine.indexOf(":");
     if (idx === -1) continue;
-    const key = rawLine.slice(0, idx).trim().toLowerCase();
-    const value = rawLine.slice(idx + 1).trim();
-    if (!value) continue;
+    const key = rawLine.slice(0, idx).trim().toLowerCase().replace(/\s+/g, " ");
+    const value = cleanNoteValue(rawLine.slice(idx + 1));
+    if (!value || readBankLine(result.bankDetails, key, value)) continue;
 
     switch (key) {
       case "clinic code":
@@ -300,6 +363,7 @@ export function transformCustomer(customer: ShopifyCustomer): CustomerRecord {
     businessName: parsed.businessName,
     vatNumber: parsed.vatNumber,
     shopifyCustomerId: String(customer.id),
+    noteBankDetails: parsed.bankDetails,
   };
 }
 
@@ -315,7 +379,8 @@ export function isClinicCodeAttribute(name: unknown): boolean {
 
 /**
  * Reads the clinic code an order carries: the clinic-code note attribute first,
- * then a `clinic_id_<code>` tag. Only the order's own data is used. Two
+ * then a `clinic_id_<value>` tag, whose value is a clinic code or the clinic's
+ * Shopify customer id. Only the order's own data is used. Two
  * different codes in the same place are ambiguous, so neither is used and an
  * admin can link the order by hand. Accepts unknown input because it also reads
  * stored payloads.
@@ -363,23 +428,80 @@ export function deriveOrderStatus(order: ShopifyOrder): OrderStatus {
   return "pending";
 }
 
-/** Reduce a raw Shopify order to the lean record we store. */
-export function transformOrder(order: ShopifyOrder): OrderRecord {
-  const lineItems = (order.line_items ?? []).map((li) => ({
+function toAmount(value: unknown): number | null {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  if (String(value).trim() === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toDate(value: unknown): Date | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  const d = new Date(value);
+  return isNaN(d.getTime()) ? undefined : d;
+}
+
+function transformLineItem(li: ShopifyLineItem): OrderLineItem {
+  // `total_discount` can be 0 when an order-level discount code was used;
+  // `discount_allocations` covers every discount, so prefer it.
+  const discount = Array.isArray(li.discount_allocations)
+    ? li.discount_allocations.reduce((sum, a) => sum + (toAmount(a?.amount) ?? 0), 0)
+    : (toAmount(li.total_discount) ?? 0);
+
+  return {
+    productId: li.product_id != null ? String(li.product_id) : null,
+    variantId: li.variant_id != null ? String(li.variant_id) : null,
     title: li.title ?? li.name ?? "",
+    variantTitle: li.variant_title ?? null,
     sku: li.sku ?? "",
     quantity: li.quantity ?? 1,
+    currentQuantity: li.current_quantity ?? null,
     price: li.price ?? "0.00",
-  }));
+    discount: Math.round(discount * 100) / 100,
+  };
+}
 
+/** The order's details, or null when the payload is too partial to use. */
+export function orderDetails(order: ShopifyOrder): OrderDetails | null {
+  const total = toAmount(order.total_price);
+  if (total === null) return null;
+  const lineItems = Array.isArray(order.line_items)
+    ? order.line_items.map(transformLineItem)
+    : undefined;
+
+  return {
+    status: deriveOrderStatus(order),
+    total,
+    items: lineItems?.reduce((sum, i) => sum + i.quantity, 0),
+    lineItems,
+    currency: order.currency ?? null,
+    subtotal: toAmount(order.subtotal_price),
+    discountTotal: toAmount(order.total_discounts),
+    taxTotal: toAmount(order.total_tax),
+    taxesIncluded: order.taxes_included ?? null,
+    shippingTotal: toAmount(order.total_shipping_price_set?.shop_money?.amount),
+    currentTotal: toAmount(order.current_total_price),
+    financialStatus: order.financial_status ?? null,
+    fulfillmentStatus: order.fulfillment_status ?? null,
+    source: order.source_name ?? null,
+    cancelledAt: toDate(order.cancelled_at) ?? null,
+    shopifyUpdatedAt: toDate(order.updated_at),
+  };
+}
+
+/** True when the payload is older than the details already saved. */
+export function isStaleOrder(order: ShopifyOrder, savedUpdatedAt: Date | null | undefined): boolean {
+  const updatedAt = toDate(order.updated_at);
+  return Boolean(savedUpdatedAt && updatedAt && updatedAt < savedUpdatedAt);
+}
+
+/** Reduce a raw Shopify order to the lean record we store. */
+export function transformOrder(order: ShopifyOrder): OrderRecord {
   return {
     shopifyId: String(order.id),
     number: order.name ?? String(order.id),
     clinicCode: readClinicCode(order),
-    status: deriveOrderStatus(order),
-    total: parseFloat(order.total_price ?? "0") || 0,
-    items: order.line_items?.length ?? lineItems.length,
-    lineItems,
-    shopifyCreatedAt: order.created_at ? new Date(order.created_at) : new Date(),
+    details: orderDetails(order),
+    shopifyCreatedAt: toDate(order.created_at) ?? new Date(),
   };
 }

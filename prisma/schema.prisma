@@ -123,7 +123,8 @@ model Clinic {
   emailSentAt     DateTime?
 
   // Clinic-supplied intake (public page → Step 1)
-  bankDetails        BankDetails?
+  bankDetails        BankDetails? // submitted by the clinic itself; never written by webhooks
+  shopifyBankDetails BankDetails? // unconfirmed draft from the Shopify note: only pre-fills the clinic's form, removed on submit
   taxExempt          TaxExempt?
   detailsSubmittedAt DateTime?
 
@@ -160,13 +161,29 @@ model Order {
   total           Float
   commission      Float
   commissionPct   Float
-  items           Int         @default(1)
+  items           Int         @default(1) // total units ordered (older rows: number of products)
   customerName    String?     // legacy — no longer written; patient data isn't kept (prisma/remove-patient-data.ts clears it)
   customerEmail   String?     // legacy — as above
   customerKey     String?     // legacy — as above
   clinicCode      String?     // clinic code read from the order itself, even if no clinic matches it
   clinicLink      String?     // how clinicId was decided: payload | manual | none; unset = not checked yet (lib/order-link.ts)
-  lineItems       Json?       // Raw Shopify line items
+  lineItems       Json?       // OrderLineItem[] (lib/shopify-transform.ts); older rows have fewer fields
+
+  // Shopify details, refreshed by webhooks, pulls and the sync. All unset until
+  // first loaded.
+  currency          String?
+  subtotal          Float?    // after discounts, before shipping
+  discountTotal     Float?
+  taxTotal          Float?
+  taxesIncluded     Boolean?  // true = prices already include taxTotal
+  shippingTotal     Float?
+  currentTotal      Float?    // total after refunds and edits
+  financialStatus   String?   // Shopify value, e.g. paid, partially_refunded
+  fulfillmentStatus String?   // Shopify value; null = not shipped
+  source            String?   // e.g. web, shopify_draft_order
+  cancelledAt       DateTime?
+  shopifyUpdatedAt  DateTime? // Shopify's updated_at for the saved details; older data never overwrites newer
+
   refundAmount    Float?
   notes           String?
   shopifyCreatedAt DateTime

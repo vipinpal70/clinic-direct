@@ -133,7 +133,10 @@ async function recordReceived(
     status: "received" as WebhookEventStatus,
   };
 
-  const rawPreview = tooLarge ? "[body too large to store]" : truncate(rawBody, MAX_RAW_PREVIEW);
+  // For valid JSON this is the fallback copy, so it must be the redacted one too.
+  const rawPreview = tooLarge
+    ? "[body too large to store]"
+    : truncate(storeParsed ? JSON.stringify(payload) : rawBody, MAX_RAW_PREVIEW);
 
   try {
     const row = await prisma.webhookEvent.create({

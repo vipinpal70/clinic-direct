@@ -9,6 +9,8 @@ import crypto from "crypto";
 // - expires after PORTAL_LINK_DAYS
 // - good for one submission: a link issued before the details were last
 //   submitted is spent, so changing them takes a fresh link from an admin
+// Until the clinic first submits, its link also shows the unconfirmed bank
+// details from Shopify so it can check them: treat the whole link as confidential.
 // Stateless — nothing is stored. Rotating JWT_SECRET invalidates every link.
 
 export const PORTAL_LINK_DAYS = 30;

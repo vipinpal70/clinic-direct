@@ -75,6 +75,8 @@ export async function POST(req: NextRequest, { params }: Params) {
           sortCode: input.bankDetails.sortCode,
         },
         taxExempt: { vatId: input.taxExempt.vatId },
+        // The clinic has confirmed its details, so the Shopify draft isn't needed.
+        shopifyBankDetails: { unset: true },
         detailsSubmittedAt: new Date(),
       },
     });

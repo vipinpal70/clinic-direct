@@ -21,10 +21,18 @@ export interface OrderLink {
 
 export const ORDER_LINK_SELECT = { clinicId: true, clinicLink: true, clinicCode: true } as const;
 
-/** The clinic for an order's code. Patient rows from older imports never match. */
-async function findLinkableClinic(code: string) {
-  const clinic = await findClinicByCode(code);
-  return clinic && clinic.tag !== "client" ? clinic : null;
+/**
+ * The clinic for the value an order carries: a clinic code or, from some
+ * `clinic_id_` tags, the clinic's Shopify customer id. Codes are tried first.
+ * Patient rows from older imports never match.
+ */
+async function findLinkableClinic(value: string) {
+  const byCode = await findClinicByCode(value);
+  if (byCode && byCode.tag !== "client") return byCode;
+
+  if (!/^\d{10,20}$/.test(value)) return null;
+  const byShopifyId = await prisma.clinic.findFirst({ where: { shopifyCustomerId: value } });
+  return byShopifyId && byShopifyId.tag !== "client" ? byShopifyId : null;
 }
 
 export async function resolveOrderLink(

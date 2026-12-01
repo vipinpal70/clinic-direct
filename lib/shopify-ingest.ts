@@ -1,5 +1,7 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { commissionForLink, ORDER_LINK_SELECT, resolveOrderLink } from "@/lib/order-link";
+import { hasBankDetails, mergeBankDetails } from "@/lib/bank-details";
 import { isClinicCodeTaken } from "@/lib/clinic-code";
 import { sendProfileCompletionEmail } from "@/lib/mailer";
 import {
@@ -37,11 +39,14 @@ export interface SkippedCustomer {
   reason: string;
 }
 
+/** What callers may see: results are returned to the sender and kept in Audit. */
+export type ClinicSummary = Omit<CustomerRecord, "noteBankDetails">;
+
 export interface CustomerIngestResult {
   total: number;
   clinicsCount: number;
   skippedCount: number;
-  clinics: CustomerRecord[];
+  clinics: ClinicSummary[];
   skipped: SkippedCustomer[];
   errors: { code: string; error: string }[];
 }
@@ -98,6 +103,26 @@ type ClinicRow = NonNullable<Awaited<ReturnType<typeof findExistingClinic>>>;
 interface UpsertResult {
   row: ClinicRow;
   codeConflict: boolean;
+  /** The note's bank details couldn't be saved; everything else was. */
+  bankDraftFailed: boolean;
+}
+
+/**
+ * Saves the note's bank details as a draft that pre-fills the clinic's form.
+ * Never touches `bankDetails` (what the clinic submitted), and stops once the
+ * clinic has submitted. Returns false on failure. The real error is not passed
+ * on or logged, because database errors can include the values.
+ */
+async function saveBankDraft(row: ClinicRow, record: CustomerRecord): Promise<boolean> {
+  if (row.detailsSubmittedAt || !hasBankDetails(record.noteBankDetails)) return true;
+  const draft = mergeBankDetails(row.shopifyBankDetails, record.noteBankDetails);
+  try {
+    await prisma.clinic.update({ where: { id: row.id }, data: { shopifyBankDetails: draft } });
+    return true;
+  } catch {
+    console.error(`Could not save the bank details draft for clinic ${row.code}`);
+    return false;
+  }
 }
 
 // Mutable Shopify-sourced fields. Never touched here: `code` (permanent),
@@ -123,7 +148,7 @@ async function updateClinic(existing: ClinicRow, record: CustomerRecord): Promis
       address: record.address,
     },
   });
-  return { row, codeConflict };
+  return { row, codeConflict, bankDraftFailed: !(await saveBankDraft(row, record)) };
 }
 
 // Send the profile-completion email on first ingest and record the send. An SMTP
@@ -191,16 +216,18 @@ async function upsertCustomer(record: CustomerRecord): Promise<UpsertResult> {
     return updateClinic(raced, record);
   }
 
+  // Before the email, so the form is already filled in when the clinic opens it.
+  const bankDraftFailed = !(await saveBankDraft(row, record));
   // New clinic → trigger the "complete your profile" email once.
   await sendFirstProfileEmail(row);
-  return { row, codeConflict };
+  return { row, codeConflict, bankDraftFailed };
 }
 
 export async function ingestCustomers(
   raw: ShopifyCustomer[],
   source: IngestSource,
 ): Promise<CustomerIngestResult> {
-  const clinics: CustomerRecord[] = [];
+  const clinics: ClinicSummary[] = [];
   const skipped: SkippedCustomer[] = [];
   const errors: { code: string; error: string }[] = [];
 
@@ -214,7 +241,7 @@ export async function ingestCustomers(
       }
       // Anything stored here is a clinic, whatever its Shopify tags say.
       record.tag = "clinic";
-      const { row, codeConflict } = await upsertCustomer(record);
+      const { row, codeConflict, bankDraftFailed } = await upsertCustomer(record);
       // Report what is actually stored, which can differ from the payload.
       record.code = row.code;
       record.clinicCode = row.clinicCode;
@@ -227,13 +254,21 @@ export async function ingestCustomers(
           error: `Clinic code ${wantedCode} already belongs to another clinic, so it was not saved on ${row.code}`,
         });
       }
+      if (bankDraftFailed) {
+        errors.push({
+          code: row.code,
+          error: "The bank details in the customer note could not be saved",
+        });
+      }
     } catch (error) {
       errors.push({
         code: record.code,
         error: error instanceof Error ? error.message : "Unknown error",
       });
     }
-    clinics.push(record);
+    const { noteBankDetails, ...summary } = record;
+    void noteBankDetails;
+    clinics.push(summary);
   }
 
   try {
@@ -273,16 +308,35 @@ export interface OrderIngestResult {
 // Links the order by its own clinic code only (see lib/order-link.ts). An order
 // without one stays unlinked until an admin links it by hand.
 async function saveOrder(record: OrderRecord) {
+  const { details } = record;
   const existing = await prisma.order.findUnique({
     where: { shopifyId: record.shopifyId },
-    select: ORDER_LINK_SELECT,
+    select: { ...ORDER_LINK_SELECT, total: true, shopifyCreatedAt: true, shopifyUpdatedAt: true },
   });
+
+  // Webhooks can arrive late or out of order: never replace newer data.
+  if (
+    existing?.shopifyUpdatedAt &&
+    details?.shopifyUpdatedAt &&
+    details.shopifyUpdatedAt < existing.shopifyUpdatedAt
+  ) {
+    return { clinicId: existing.clinicId ?? null };
+  }
+  if (!existing && !details) {
+    throw new Error("The order data is incomplete, so it was not saved");
+  }
+
   const link = await resolveOrderLink(existing, record.clinicCode);
+  const total = details?.total ?? existing?.total ?? 0;
+  const placedAt = details ? record.shopifyCreatedAt : (existing?.shopifyCreatedAt ?? record.shopifyCreatedAt);
+  const { commissionPct, commission } = await commissionForLink(link.clinicId, total, placedAt);
   const update = {
-    status: record.status,
-    total: record.total,
+    ...details,
+    lineItems: details?.lineItems as Prisma.InputJsonValue | undefined,
+    total,
     ...link,
-    ...(await commissionForLink(link.clinicId, record.total, record.shopifyCreatedAt)),
+    commissionPct,
+    commission,
   };
 
   if (existing) {
@@ -292,9 +346,7 @@ async function saveOrder(record: OrderRecord) {
       data: {
         shopifyId: record.shopifyId,
         number: record.number,
-        lineItems: record.lineItems as never,
         shopifyCreatedAt: record.shopifyCreatedAt,
-        items: record.items,
         ...update,
       },
     });

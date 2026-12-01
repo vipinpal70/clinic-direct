@@ -93,8 +93,8 @@ export function SyncPanel() {
 
   return (
     <SectionCard
-      title="Match orders to clinics"
-      description="Re-checks every stored order's clinic code and links it to the matching clinic. Manual links are kept."
+      title="Synchronize orders"
+      description="Refreshes every saved order's products, totals and status, and links it to its clinic. Manual links are kept."
       actions={
         <>
           <Button variant="outline" size="sm" disabled={busy} onClick={() => start(true)}>
@@ -156,10 +156,11 @@ export function SyncPanel() {
           <DialogHeader>
             <DialogTitle>Start synchronization?</DialogTitle>
             <DialogDescription>
-              Every stored order is checked against its own clinic code. Orders with no code, or
+              Every saved order gets its latest products, totals and status, and is checked
+              against its own clinic code. Orders with no code, or
               with a code no clinic uses, are unlinked unless you linked them by hand. When an
-              order&apos;s clinic changes, its commission is recalculated. Run a preview first to
-              see the changes.
+              order&apos;s clinic or total changes, its commission is recalculated. Run a preview
+              first to see the changes.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -178,10 +179,11 @@ function Result({ result: r, preview }: { result: OrderSyncResult; preview: bool
   const changed = r.linked + r.moved + r.unlinked;
   const stats: [string, number][] = [
     ["Checked", r.checked],
+    [preview ? "Details to update" : "Details updated", r.detailsUpdated ?? 0],
     [preview ? "Would be linked" : "Linked", r.linked],
     [preview ? "Would move clinic" : "Moved clinic", r.moved],
     [preview ? "Would be unlinked" : "Unlinked", r.unlinked],
-    ["No change", r.unchanged],
+    ["Same clinic", r.unchanged],
     ["Manual links kept", r.manualKept],
     ["No clinic code", r.withoutCode],
     ["Code not matched", r.unmatchedCode],
@@ -251,7 +253,7 @@ function Result({ result: r, preview }: { result: OrderSyncResult; preview: bool
           )}
         </details>
       )}
-      {!preview && changed > 0 && (
+      {!preview && (changed > 0 || r.detailsUpdated > 0) && (
         <p className="text-xs text-muted-foreground">
           Monthly commission records don&apos;t update by themselves. Review the affected months on
           the Commission page.

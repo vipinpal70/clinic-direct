@@ -1,5 +1,5 @@
 /**
- * Re-checks every stored order's clinic code and links it to the right clinic.
+ * Refreshes every saved order's details and links it to the right clinic.
  * Same work as "Start synchronization" on the Orders page (lib/order-sync.ts).
  *
  *   npx tsx prisma/sync-orders.ts           # preview — changes nothing
