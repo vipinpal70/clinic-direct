@@ -43,6 +43,7 @@ export default async function InvoicesPage() {
       by: ["period"],
       where: {
         status: "approved",
+        commission: { gt: 0 },
         OR: [{ invoiceId: null }, { invoiceId: { isSet: false } }],
       },
       _count: { _all: true },

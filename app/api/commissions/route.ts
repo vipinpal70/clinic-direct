@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { requireSession, handleApiError } from "@/lib/api-utils";
-import { resolveCommissionPct, computeCommission } from "@/lib/commission";
+import { requireSession, handleApiError, ApiError } from "@/lib/api-utils";
+import { PERIOD, runCommission } from "@/lib/commission-run";
 import { logAudit, ipFromRequest } from "@/lib/audit";
 
 const runSchema = z.object({
-  period: z.string().regex(/^\d{4}-\d{2}$/),
+  period: z.string().regex(PERIOD),
+  /** true = return what would change without saving anything. */
+  preview: z.boolean().default(false),
 });
+
+// One saving run at a time in this process: two at once could each create a
+// record for the same clinic and month.
+const state = globalThis as unknown as { commissionRunActive?: boolean };
 
 export async function GET(req: NextRequest) {
   try {
@@ -36,68 +42,39 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * Runs the commission calculation for a billing period: for every active
- * clinic, sums orders placed that month (from its activation date onwards) and
- * upserts a Commission record.
+ * Recalculates one month's commission, or previews it. Only unpaid, uninvoiced
+ * records can change. See lib/commission-run.ts for the rules.
  */
 export async function POST(req: NextRequest) {
   try {
     const session = await requireSession();
-    const { period } = runSchema.parse(await req.json());
+    const { period, preview } = runSchema.parse(await req.json());
+    const user = { id: session.user.id, email: session.user.email ?? "unknown" };
+    const ipAddress = ipFromRequest(req);
 
-    const [year, month] = period.split("-").map(Number);
-    const start = new Date(year, month - 1, 1);
-    const end = new Date(year, month, 1);
-
-    const clinics = await prisma.clinic.findMany({ where: { status: "active" } });
-    const results = [];
-
-    for (const clinic of clinics) {
-      // Only orders placed once the clinic was active earn commission. Clinics
-      // activated before activatedAt existed have none and keep the old rule.
-      const from =
-        clinic.activatedAt && clinic.activatedAt > start ? clinic.activatedAt : start;
-      if (from >= end) continue;
-      const orders = await prisma.order.findMany({
-        where: {
-          clinicId: clinic.id,
-          shopifyCreatedAt: { gte: from, lt: end },
-          status: { notIn: ["cancelled"] },
-        },
-      });
-      if (orders.length === 0) continue;
-
-      const gross = orders.reduce((sum, o) => sum + o.total, 0);
-      const rate = await resolveCommissionPct(clinic.id);
-      const commission = computeCommission(gross, rate);
-      const vat = Math.round(commission * 0.2 * 100) / 100;
-
-      const existing = await prisma.commission.findFirst({
-        where: { clinicId: clinic.id, period },
-      });
-
-      const record = existing
-        ? await prisma.commission.update({
-            where: { id: existing.id },
-            data: { gross, commission, rate, vat },
-          })
-        : await prisma.commission.create({
-            data: { clinicId: clinic.id, period, gross, commission, rate, vat },
-          });
-
-      results.push(record);
+    if (preview) {
+      const data = await runCommission({ period, apply: false, user, ipAddress });
+      return NextResponse.json({ data });
     }
 
-    await logAudit({
-      userId: session.user.id,
-      userEmail: session.user.email ?? "unknown",
-      action: "commission.run.completed",
-      target: period,
-      newValue: `${results.length} clinics`,
-      ipAddress: ipFromRequest(req),
-    });
-
-    return NextResponse.json({ data: results }, { status: 201 });
+    if (state.commissionRunActive) {
+      throw new ApiError(409, "Commission is already being recalculated. Please try again shortly.");
+    }
+    state.commissionRunActive = true;
+    try {
+      const data = await runCommission({ period, apply: true, user, ipAddress });
+      await logAudit({
+        userId: user.id,
+        userEmail: user.email,
+        action: "commission.run.completed",
+        target: period,
+        newValue: `${data.created} new, ${data.updated} updated, ${data.zeroed} set to 0, ${data.locked} locked, ${data.review.length} to review, ${data.failed} failed`,
+        ipAddress,
+      });
+      return NextResponse.json({ data }, { status: 201 });
+    } finally {
+      state.commissionRunActive = false;
+    }
   } catch (error) {
     return handleApiError(error);
   }

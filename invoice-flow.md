@@ -36,21 +36,31 @@ Invoices can only be generated from commissions whose `status` is `approved` and
 which have **not already been attached to an invoice**.
 
 ### 2a. Commission run — `POST /api/commissions`
-*(`app/api/commissions/route.ts`)*
+*(`app/api/commissions/route.ts`, rules in `lib/commission-run.ts`)*
 
-For a given `period` (`"YYYY-MM"`), for every **active** clinic:
+Body: `{ period: "YYYY-MM", preview?: boolean }`. With `preview: true` nothing is
+saved. The Commission page always previews first, and any month can be chosen.
 
-1. Fetch that clinic's orders in the month window (`shopifyCreatedAt` between the
-   1st of the month and the 1st of the next), excluding `cancelled` orders.
+It checks every **active** clinic, plus any clinic that already has a record for
+that month:
+
+1. Fetch the clinic's orders for the month, from its `activatedAt` onwards,
+   excluding `cancelled` orders.
 2. `gross` = sum of order totals.
-3. `rate` = resolved via `resolveCommissionPct(clinicId)` (`lib/commission.ts`):
-   clinic-specific rule → default rule → the clinic's own `commissionPct` (fallback 12%).
-4. `commission` = `computeCommission(gross, rate)` = `round(gross × pct) / 100`.
-5. `vat` = `round(commission × 0.2 × 100) / 100` (20% VAT).
-6. **Upsert** a `Commission` record for that clinic+period (updates if one exists,
-   else creates). New records default to `status: "payable"`.
+3. `rate` = `resolveCommissionPct(clinicId)` (`lib/commission.ts`): clinic-specific
+   rule → the approved agreement's rate → default rule → the clinic's own `commissionPct`.
+4. `commission` = `round(gross × rate) / 100`, and `vat` = 20% of it.
+5. Save the result:
+   - **Unpaid (`payable`) with no invoice:** corrected up or down, including to £0.
+   - **Approved, paid or invoiced:** locked. If it no longer matches the orders, it
+     is listed for review and not changed.
+   - **All records cancelled:** left cancelled; no new record is created.
+   - **Extra unpaid records for the same clinic and month:** set to £0. If another
+     record is locked, they are listed for review instead.
+   - **No record yet:** created as `payable`, for active clinics with orders only.
 
-Result: a set of `Commission` records in `payable` status.
+Each clinic is saved in its own transaction, so an approval made during the run
+can't be overwritten. Every change is in the audit log as `commission.recalculated`.
 
 ### 2b. Approval — `PATCH /api/commissions/[id]`
 *(`app/api/commissions/[id]/route.ts`)*

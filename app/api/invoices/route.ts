@@ -86,6 +86,8 @@ export async function POST(req: NextRequest) {
       where: {
         period,
         status: "approved",
+        // Recalculating can lower a record to £0: don't invoice nothing.
+        commission: { gt: 0 },
         OR: [{ invoiceId: null }, { invoiceId: { isSet: false } }],
       },
     });

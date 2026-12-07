@@ -3,7 +3,9 @@ import { SectionCard } from "@/components/shared/section-card";
 import { StatCard } from "@/components/shared/stat-card";
 import { StatusPill } from "@/components/shared/status-pill";
 import { prisma } from "@/lib/prisma";
-import { currency, displayClinicCode } from "@/lib/utils";
+import { PERIOD } from "@/lib/commission-run";
+import { currencyExact, displayClinicCode } from "@/lib/utils";
+import { PeriodSelect } from "./period-select";
 import { RuleDialog } from "./rule-dialog";
 import { RecalculateButton } from "./recalculate-button";
 
@@ -20,10 +22,20 @@ const statusTone: Record<
   cancelled: "muted",
 };
 
-export default async function CommissionPage() {
-  const currentPeriod = new Date().toISOString().slice(0, 7);
+const periodOf = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 
-  const [rules, commissions, totals] = await Promise.all([
+interface Props {
+  searchParams: Promise<{ period?: string | string[] }>;
+}
+
+export default async function CommissionPage({ searchParams }: Props) {
+  const requested = (await searchParams).period;
+  const now = new Date();
+  const currentPeriod =
+    typeof requested === "string" && PERIOD.test(requested) ? requested : periodOf(now);
+
+  const [rules, commissions, totals, savedPeriods] = await Promise.all([
     prisma.commissionRule.findMany({
       where: { basis: "percentage" },
       orderBy: [{ priority: "desc" }, { createdAt: "asc" }],
@@ -37,7 +49,21 @@ export default async function CommissionPage() {
       by: ["status"],
       _sum: { commission: true },
     }),
+    prisma.commission.groupBy({ by: ["period"] }),
   ]);
+
+  // The last 12 months, plus any older month that has records.
+  const periods = [
+    ...new Set([
+      currentPeriod,
+      ...Array.from({ length: 12 }, (_, i) =>
+        periodOf(new Date(now.getFullYear(), now.getMonth() - i, 1)),
+      ),
+      ...savedPeriods.map((p) => p.period).filter((p) => PERIOD.test(p)),
+    ]),
+  ]
+    .sort()
+    .reverse();
 
   const sumFor = (status: string) =>
     totals.find((t) => t.status === status)?._sum.commission ?? 0;
@@ -54,7 +80,8 @@ export default async function CommissionPage() {
         description="Percentage-based rules by clinic, product or category. Handles VAT, refunds and renewals."
         actions={
           <>
-            <RecalculateButton period={currentPeriod} />
+            <PeriodSelect period={currentPeriod} periods={periods} />
+            <RecalculateButton key={currentPeriod} period={currentPeriod} />
             <RuleDialog />
           </>
         }
@@ -62,10 +89,10 @@ export default async function CommissionPage() {
       <PageBody>
         {/* Summary KPIs */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <StatCard label="Payable" value={currency(payable)} hint="Ready for invoicing" />
-          <StatCard label="Approved" value={currency(approved)} hint="Awaiting payment" />
-          <StatCard label="Paid" value={currency(paid)} hint="All time" />
-          <StatCard label="Cancelled" value={currency(cancelled)} hint="Refunds & voids" />
+          <StatCard label="Payable" value={currencyExact(payable)} hint="Ready for invoicing" />
+          <StatCard label="Approved" value={currencyExact(approved)} hint="Awaiting payment" />
+          <StatCard label="Paid" value={currencyExact(paid)} hint="All time" />
+          <StatCard label="Cancelled" value={currencyExact(cancelled)} hint="Refunds & voids" />
         </div>
 
         {/* Total commission banner */}
@@ -73,7 +100,7 @@ export default async function CommissionPage() {
           <div>
             <p className="text-sm text-muted-foreground">Total commission (all time)</p>
             <p className="text-2xl font-bold font-display text-primary mt-0.5">
-              {currency(total)}
+              {currencyExact(total)}
             </p>
           </div>
           <div className="text-right">
@@ -158,12 +185,12 @@ export default async function CommissionPage() {
                       <div className="font-medium">{c.clinic?.name ?? "—"}</div>
                       <div className="text-xs text-muted-foreground">{displayClinicCode(c.clinic) ?? "—"}</div>
                     </td>
-                    <td className="py-3 text-right tabular-nums">{currency(c.gross)}</td>
+                    <td className="py-3 text-right tabular-nums">{currencyExact(c.gross)}</td>
                     <td className="py-3 text-right tabular-nums font-semibold text-primary">
                       {c.rate}%
                     </td>
                     <td className="py-3 text-right tabular-nums font-semibold">
-                      {currency(c.commission)}
+                      {currencyExact(c.commission)}
                     </td>
                     <td className="py-3 pr-5">
                       <StatusPill tone={statusTone[c.status] ?? "muted"}>
@@ -180,11 +207,11 @@ export default async function CommissionPage() {
                       Total
                     </td>
                     <td className="py-3 text-right tabular-nums font-semibold">
-                      {currency(commissions.reduce((a, c) => a + c.gross, 0))}
+                      {currencyExact(commissions.reduce((a, c) => a + c.gross, 0))}
                     </td>
                     <td className="py-3" />
                     <td className="py-3 text-right tabular-nums font-bold text-primary">
-                      {currency(commissions.reduce((a, c) => a + c.commission, 0))}
+                      {currencyExact(commissions.reduce((a, c) => a + c.commission, 0))}
                     </td>
                     <td className="py-3 pr-5" />
                   </tr>
