@@ -4,7 +4,7 @@ import { db, mailFailures, sentMail } from "./support/setup";
 import { ADMIN, makeClinic } from "./support/factories";
 import { finaliseRate, cancelRate } from "@/lib/commission-rates";
 import { queueNotification } from "@/lib/notifications";
-import { schemeReminderDue, vatReminderDue } from "@/lib/reminders";
+import { nextReminder, schemeReminderDue, vatReminderDue } from "@/lib/reminders";
 import { BACKOFF_MS, MAX_ATTEMPTS, retryNotification, safeError, tick } from "@/lib/worker";
 
 const T = (iso: string) => new Date(iso);
@@ -201,6 +201,35 @@ describe("11-month VAT reminder (D3)", () => {
     });
     await db.clinic.update({ where: { id: c.id }, data: { vatRecordedAt: T("2026-11-30T00:00:00Z") } });
     expect(await tickAt(later)).toMatchObject({ skipped: 1 });
+  });
+});
+
+describe("next reminder (Reminders page)", () => {
+  const clinic = {
+    id: "c1", tag: "clinic" as const, status: "active" as const,
+    vatRegistered: true, vatRecordedAt: T("2026-01-15T10:00:00Z"),
+    schemeRulesAcceptedAt: T("2026-01-15T10:00:00Z"),
+    joined: T("2026-01-01T00:00:00Z"), createdAt: T("2026-01-01T00:00:00Z"),
+  };
+
+  it("is the 11-month VAT reminder for a VAT-registered clinic", () => {
+    expect(nextReminder(clinic, T("2026-03-01T00:00:00Z"))).toEqual({ type: "vat_reminder", at: T("2026-12-15T10:00:00Z") });
+  });
+
+  it("is the first weekly Scheme Rules reminder after the VAT reminder has gone", () => {
+    expect(nextReminder(clinic, T("2026-12-20T00:00:00Z"))).toEqual({ type: "scheme_rules_weekly", at: T("2027-01-15T10:00:00Z") });
+  });
+
+  it("is next week's reminder once weekly reminders have started", () => {
+    expect(nextReminder(clinic, T("2027-01-16T00:00:00Z"))?.at).toEqual(T("2027-01-22T10:00:00Z"));
+  });
+
+  it("skips the VAT reminder for a clinic that isn't VAT registered", () => {
+    expect(nextReminder({ ...clinic, vatRegistered: false }, T("2026-03-01T00:00:00Z"))?.type).toBe("scheme_rules_weekly");
+  });
+
+  it("is nothing for an inactive clinic", () => {
+    expect(nextReminder({ ...clinic, status: "inactive" }, T("2026-03-01T00:00:00Z"))).toBeNull();
   });
 });
 

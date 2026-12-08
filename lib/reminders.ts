@@ -64,7 +64,36 @@ export function schemeReminderDue(
   return { base, week, dueAt: new Date(start.getTime() + week * WEEK_MS) };
 }
 
-export const vatReminderKey = (clinicId: string, base: Date) => `vat-reminder:${clinicId}:${base.toISOString()}`;
+export type NextReminder = { type: "vat_reminder" | "scheme_rules_weekly"; at: Date };
+
+/**
+ * The next reminder the worker will send this clinic, after `now`, if nothing
+ * changes (a new VAT record or Scheme Rules acceptance moves it). The worker
+ * checks every minute, so it goes out within a minute of `at`.
+ */
+export function nextReminder(c: ReminderClinic, now: Date): NextReminder | null {
+  const options: NextReminder[] = [];
+
+  const vatBase = vatReminderBase(c);
+  if (vatBase) {
+    const dueAt = addMonths(vatBase, 11);
+    if (now < dueAt) options.push({ type: "vat_reminder", at: dueAt });
+  }
+
+  const schemeBase = schemeReminderBase(c);
+  if (schemeBase) {
+    const start = addMonths(schemeBase, 12);
+    const at =
+      now < start
+        ? start
+        : new Date(start.getTime() + (Math.floor((now.getTime() - start.getTime()) / WEEK_MS) + 1) * WEEK_MS);
+    options.push({ type: "scheme_rules_weekly", at });
+  }
+
+  return options.sort((a, b) => a.at.getTime() - b.at.getTime())[0] ?? null;
+}
+
+export const vatReminderKey =(clinicId: string, base: Date) => `vat-reminder:${clinicId}:${base.toISOString()}`;
 export const schemeReminderKey = (clinicId: string, base: Date, week: number) =>
   `scheme-weekly:${clinicId}:${base.toISOString()}:${week}`;
 
