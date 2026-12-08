@@ -6,14 +6,12 @@
 
 export interface BankDetailsFields {
   accountHolderName: string;
-  bankName: string;
   accountNumber: string;
   sortCode: string;
 }
 
 export const EMPTY_BANK_DETAILS: BankDetailsFields = {
   accountHolderName: "",
-  bankName: "",
   accountNumber: "",
   sortCode: "",
 };
@@ -46,9 +44,6 @@ export function readBankLine(details: BankDetailsFields, key: string, value: str
     case "account name":
       details.accountHolderName = value.slice(0, MAX_NAME);
       return true;
-    case "bank name":
-      details.bankName = value.slice(0, MAX_NAME);
-      return true;
     case "bank account number":
     case "account number":
       details.accountNumber = accountNumber(value);
@@ -70,7 +65,6 @@ export function mergeBankDetails(
   const base = current ?? EMPTY_BANK_DETAILS;
   return {
     accountHolderName: next.accountHolderName || base.accountHolderName,
-    bankName: next.bankName || base.bankName,
     accountNumber: next.accountNumber || base.accountNumber,
     sortCode: next.sortCode || base.sortCode,
   };
@@ -79,6 +73,6 @@ export function mergeBankDetails(
 export function hasBankDetails(details: BankDetailsFields | null | undefined): boolean {
   return Boolean(
     details &&
-      (details.accountHolderName || details.bankName || details.accountNumber || details.sortCode),
+      (details.accountHolderName || details.accountNumber || details.sortCode),
   );
 }

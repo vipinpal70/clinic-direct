@@ -24,11 +24,10 @@ change" (for bank details) or "missing" (for VAT).
 | `Clinic address:` | `Clinic address: 12 Harley St, London W1G 9PQ` | |
 | `VAT registered:` | `VAT registered: Yes` | `Yes` or `No`. Required on every save. |
 | `VAT number:` | `VAT number: GB123456789` | Required when VAT registered is `Yes`. Leave out when `No`. |
-| `Scheme Rules accepted:` | `Scheme Rules accepted: 2026-01` | The **version name exactly as published** on the app's Scheme Rules page. |
+| `Scheme Rules accepted:` | `Scheme Rules accepted: 2026-01` | The **version name exactly as published** on the app's Scheme Rules page. The one-line form `yes (checkbox ticked), version 1.1, 2026-12-08T09:04:15 UTC, IP 1.2.3.4` also works: the app reads the version after `version` and the time (no zone or `UTC` means UTC). A value starting with `no` counts as not accepted. The IP address isn't stored, and it's hidden in the webhook log. |
 | `Scheme Rules accepted at:` | `Scheme Rules accepted at: 2026-12-08T14:30:00Z` | ISO 8601 with a time zone. Write it only when the clinic ticks the box, and keep it unchanged afterwards. |
 | `Scheme Rules accepted by:` | `Scheme Rules accepted by: Jane Smith` | Optional. Hidden in the app's webhook log. |
 | `Account holder name:` | `Account holder name: Halcyon Clinics Ltd` | Bank details, used for self-billed invoices. |
-| `Bank name:` | `Bank name: Example Bank` | |
 | `Account number:` | `Account number: 12345678` | 6–10 digits. |
 | `Sort code:` | `Sort code: 12-34-56` | 6 digits, with or without dashes. |
 
@@ -84,7 +83,7 @@ Sent by the app's email worker, never by Shopify:
 
 | When | Subject |
 |---|---|
-| A new clinic registers (once per clinic; the Scheme Rules PDF is attached) | Welcome to the Scheme – Clinic Registration Confirmed |
+| A new clinic registers (once per clinic; the Scheme Rules PDF is attached) | Welcome to Clinic Direct – Clinic Registration Confirmed |
 | Its commission rate is set or changed | Your Clinic Commission Rate Has Been Finalized |
 | 11 months after VAT details were recorded or the current rules were accepted (VAT-registered clinics only) | Action Required – Please Confirm Your VAT Details |
 | Weekly, from 12 months after the last acceptance of the current rules | Reminder – VAT Details and Scheme Rules Confirmation Required |

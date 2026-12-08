@@ -47,7 +47,7 @@ const sameVat = (c: Pick<Clinic, "vatRegistered" | "vatNumber">, v: VatDetails) 
 const BANK_INCOMPLETE = "Bank details incomplete or invalid in Shopify";
 
 const complete = (b: BankDetailsFields) =>
-  Boolean(b.accountHolderName && b.bankName && b.accountNumber && b.sortCode);
+  Boolean(b.accountHolderName && b.accountNumber && b.sortCode);
 
 /** Masked for the audit log: never the full account number or sort code. */
 export function maskBank(b: BankDetailsFields | null | undefined): string {
@@ -55,7 +55,6 @@ export function maskBank(b: BankDetailsFields | null | undefined): string {
   const last = (s: string, n: number) => (s ? s.slice(-n) : "");
   return [
     b.accountHolderName ? "holder set" : "no holder",
-    b.bankName ? "bank set" : "no bank",
     b.accountNumber ? `account ••••${last(b.accountNumber, 4)}` : "no account",
     b.sortCode ? `sort ••-••-${last(b.sortCode, 2)}` : "no sort code",
   ].join(", ");

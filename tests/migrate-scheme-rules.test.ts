@@ -40,7 +40,7 @@ async function run(...flags: string[]): Promise<string> {
   return lines.join("\n");
 }
 
-const DRAFT = { accountHolderName: "A Ltd", bankName: "Example Bank", accountNumber: "12345678", sortCode: "12-34-56" };
+const DRAFT = { accountHolderName: "A Ltd", accountNumber: "12345678", sortCode: "12-34-56" };
 
 async function legacyData() {
   await db.commissionRule.create({ data: { scope: "default", scopeLabel: "Default", basis: "percentage", value: 12, appliesToLabel: "All" } });

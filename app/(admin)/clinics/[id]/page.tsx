@@ -179,7 +179,6 @@ export default async function ClinicProfilePage({ params }: Props) {
               >
                 <div className="grid grid-cols-1 gap-y-4 p-5 md:grid-cols-2">
                   <Field label="Account holder" value={bank?.accountHolderName || "—"} />
-                  <Field label="Bank name" value={bank?.bankName || "—"} />
                   <Field label="Account number" value={bank?.accountNumber || "—"} />
                   <Field label="Sort code" value={bank?.sortCode || "—"} />
                 </div>

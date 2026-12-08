@@ -63,6 +63,7 @@ function render(paragraphs: string[], link?: { label: string; url: string }): Pi
 }
 
 const SIGN_OFF = "Regards,\nScheme Administration Team";
+const WELCOME_SIGN_OFF = "Regards,\nClinic Direct";
 
 function support(s: Settings): string {
   return s.supportEmail
@@ -80,26 +81,23 @@ const updateLink = (s: Settings) => (s.updateUrl ? { label: "Review my details",
 
 export function welcomeEmail(
   clinic: ClinicInfo,
-  data: { schemeRulesVersion: string | null; bankDetailsMissing: boolean },
+  data: { schemeRulesVersion: string | null },
   s: Settings = emailSettings(),
 ): Email {
   const paragraphs = [
     `Dear ${clinic.name},`,
-    "Welcome to the Scheme. We're pleased to confirm that your clinic's registration has been completed.",
+    "Welcome to Clinic Direct. We're pleased to confirm that your clinic's registration has been completed.",
     ...(data.schemeRulesVersion
       ? [`We have recorded your acceptance of the Scheme Rules (version ${data.schemeRulesVersion}).`]
       : []),
     "A copy of the Scheme Rules is attached to this email for your records.",
     "Your commission rate will be finalised separately, and we'll email you as soon as it is.",
     "Commission is only earned on eligible orders placed from the date and time your commission rate takes effect. Commission calculations haven't started yet.",
-    ...(data.bankDetailsMissing
-      ? ["We don't yet have complete bank details for your clinic. Please add them to your account in our store so we can pay your commission."]
-      : []),
     support(s),
-    SIGN_OFF,
+    WELCOME_SIGN_OFF,
   ];
   return {
-    subject: "Welcome to the Scheme – Clinic Registration Confirmed",
+    subject: "Welcome to Clinic Direct – Clinic Registration Confirmed",
     ...render(paragraphs),
     // Only the welcome email carries the PDF, so each clinic gets it once.
     attachments: [{ filename: SCHEME_RULES_FILENAME, path: s.schemeRulesPdf, contentType: "application/pdf" }],

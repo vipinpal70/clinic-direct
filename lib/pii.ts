@@ -118,6 +118,13 @@ const SAFE_NOTE_KEYS = new Set([
   // "scheme rules accepted by" is a person's name: stays redacted.
 ]);
 
+/** IP addresses (e.g. in "Scheme Rules accepted: yes, ..., IP 1.2.3.4") are personal data. */
+function hideIpAddresses(line: string): string {
+  return line
+    .replace(/\b\d{1,3}(\.\d{1,3}){3}\b/g, REDACTED)
+    .replace(/\bIP(\s*:?\s*)[0-9A-Fa-f]*:[0-9A-Fa-f:.]+/gi, `IP$1${REDACTED}`);
+}
+
 /** Hide every note value except known business lines; labels are kept. */
 function redactClinicNote(note: string): string {
   return note
@@ -128,7 +135,7 @@ function redactClinicNote(note: string): string {
       if (idx === -1) return REDACTED;
       const label = part.slice(0, idx);
       const key = label.trim().toLowerCase().replace(/\s+/g, " ");
-      if (SAFE_NOTE_KEYS.has(key)) return part;
+      if (SAFE_NOTE_KEYS.has(key)) return hideIpAddresses(part);
       // A label with digits or of unusual length may itself be the value.
       return /\d/.test(label) || label.length > 60 ? REDACTED : `${label}: ${REDACTED}`;
     })

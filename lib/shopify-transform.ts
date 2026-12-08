@@ -187,7 +187,8 @@ export interface ParsedNote {
   vatNumber: string | null;
   /** "VAT registered: Yes / No" (raw). */
   vatRegistered: string | null;
-  /** "Scheme Rules accepted: <version>", "... accepted at: <ISO time>", "... accepted by: <name>". */
+  /** "Scheme Rules accepted: <version>" or "yes ..., version <v>, <time>, IP ...";
+   * "... accepted at: <ISO time>", "... accepted by: <name>". */
   schemeRulesVersion: string | null;
   schemeRulesAcceptedAt: Date | null;
   schemeRulesAcceptedBy: string | null;
@@ -200,6 +201,38 @@ export interface ParsedNote {
 export function cleanNoteValue(value?: string | null): string | null {
   const v = (value ?? "").trim();
   return /^([-–—_.\s]*|n\/?a|none|nil|null)$/i.test(v) ? null : v;
+}
+
+const NOTE_TIME =
+  /(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(Z|UTC|GMT|[+-]\d{2}:?\d{2})?/i;
+
+/** An ISO-like time from a note ("2026-12-08T09:04:15 UTC", "...Z", "...+01:00").
+ * A time without a zone is read as UTC. */
+export function parseNoteTime(value: string): Date | null {
+  const m = NOTE_TIME.exec(value);
+  if (!m) return null;
+  const zone = !m[3] || /^(z|utc|gmt)$/i.test(m[3]) ? "Z" : m[3];
+  const at = new Date(`${m[1]}T${m[2]}${zone}`);
+  return isNaN(at.getTime()) ? null : at;
+}
+
+const SIMPLE_VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+
+/**
+ * Value of a "Scheme Rules accepted:" line. Two forms:
+ * - "1.1" (the version alone; time on a separate "accepted at" line);
+ * - "yes (checkbox ticked), version 1.1, 2026-12-08T09:04:15 UTC, IP 1.2.3.4".
+ * "no ..." means not accepted. The IP address is not kept.
+ */
+export function parseSchemeRulesAccepted(value: string): { version: string | null; at: Date | null } {
+  if (/^(no|false)\b/i.test(value)) return { version: null, at: null };
+  const named = /\bversion\s*:?\s*([A-Za-z0-9][A-Za-z0-9._-]*)/i.exec(value);
+  const version = named
+    ? named[1].replace(/[._-]+$/, "").slice(0, 40)
+    : SIMPLE_VERSION.test(value) && !/^(yes|true|y)$/i.test(value)
+      ? value
+      : null;
+  return { version, at: parseNoteTime(value) };
 }
 
 /**
@@ -250,12 +283,16 @@ export function parseCustomerNote(note?: string | null): ParsedNote {
         result.vatRegistered = value;
         break;
       case "scheme rules accepted":
-      case "scheme rules version":
-        result.schemeRulesVersion = value.slice(0, 40);
+      case "scheme rules version": {
+        const accepted = parseSchemeRulesAccepted(value);
+        result.schemeRulesVersion = accepted.version;
+        // A separate "accepted at" line wins over a time inside this line.
+        result.schemeRulesAcceptedAt ??= accepted.at;
         break;
+      }
       case "scheme rules accepted at": {
-        const at = new Date(value);
-        result.schemeRulesAcceptedAt = isNaN(at.getTime()) ? null : at;
+        const loose = new Date(value);
+        result.schemeRulesAcceptedAt = parseNoteTime(value) ?? (isNaN(loose.getTime()) ? null : loose);
         break;
       }
       case "scheme rules accepted by":

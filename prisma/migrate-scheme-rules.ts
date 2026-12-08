@@ -51,10 +51,10 @@ async function audit(action: string, target: string, newValue: string, metadata?
 }
 
 const bankOf = (b: BankDetailsFields | null | undefined): BankDetailsFields | null =>
-  b ? { accountHolderName: b.accountHolderName, bankName: b.bankName, accountNumber: b.accountNumber, sortCode: b.sortCode } : null;
+  b ? { accountHolderName: b.accountHolderName, accountNumber: b.accountNumber, sortCode: b.sortCode } : null;
 
 const sameBank = (a: BankDetailsFields, b: BankDetailsFields) =>
-  a.accountHolderName === b.accountHolderName && a.bankName === b.bankName &&
+  a.accountHolderName === b.accountHolderName &&
   a.accountNumber === b.accountNumber && a.sortCode === b.sortCode;
 
 async function main() {

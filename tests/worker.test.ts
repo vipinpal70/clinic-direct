@@ -48,6 +48,10 @@ describe("email worker", () => {
     ]);
     expect(fs.existsSync((welcome[0].attachments as { path: string }[])[0].path)).toBe(true);
     expect(String(welcome[0].text)).toContain("Scheme Rules is attached");
+    expect(welcome[0].subject).toBe("Welcome to Clinic Direct – Clinic Registration Confirmed");
+    expect(String(welcome[0].text)).toContain("Welcome to Clinic Direct.");
+    expect(String(welcome[0].text).endsWith("Regards,\nClinic Direct")).toBe(true);
+    expect(String(welcome[0].text)).not.toMatch(/bank details/i);
 
     const others = sentMail.filter((m) => !String(m.subject).startsWith("Welcome"));
     expect(others).toHaveLength(1); // the rate email

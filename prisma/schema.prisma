@@ -73,7 +73,6 @@ enum UserStatus {
 // Bank details, from the Shopify customer note (see lib/shopify-ingest.ts).
 type BankDetails {
   accountHolderName String @default("")
-  bankName          String @default("")
   accountNumber     String @default("")
   sortCode          String @default("")
 }

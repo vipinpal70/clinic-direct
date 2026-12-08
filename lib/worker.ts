@@ -12,7 +12,6 @@ import {
 } from "@/lib/email-templates";
 import { isStillDue, scheduleReminders } from "@/lib/reminders";
 import { currentSchemeRules } from "@/lib/scheme-rules";
-import { hasBankDetails } from "@/lib/bank-details";
 
 // The background worker's work, one tick at a time (scripts/worker.ts runs it
 // every minute). A tick queues due reminders, then sends due emails.
@@ -77,10 +76,7 @@ async function compose(n: Notification, now: Date): Promise<{ to: string; email:
     case "welcome":
       return {
         to: clinic.email,
-        email: welcomeEmail(clinic, {
-          schemeRulesVersion: clinic.schemeRulesVersion,
-          bankDetailsMissing: !isCompleteBank(clinic.bankDetails),
-        }),
+        email: welcomeEmail(clinic, { schemeRulesVersion: clinic.schemeRulesVersion }),
       };
     case "commission_rate_final": {
       const rate = n.relatedVersion
@@ -120,10 +116,6 @@ async function compose(n: Notification, now: Date): Promise<{ to: string; email:
     default:
       return { skip: `Unknown email type ${n.type}` };
   }
-}
-
-function isCompleteBank(b: { accountHolderName: string; bankName: string; accountNumber: string; sortCode: string } | null) {
-  return Boolean(b && hasBankDetails(b) && b.accountHolderName && b.bankName && b.accountNumber && b.sortCode);
 }
 
 async function deliver(n: Notification, now: Date): Promise<"sent" | "skipped" | "retry" | "failed"> {

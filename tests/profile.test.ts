@@ -4,7 +4,7 @@ import { publishVersion } from "./support/factories";
 import { ingestCustomers } from "@/lib/shopify-ingest";
 import type { ShopifyCustomer } from "@/lib/shopify-transform";
 
-const BANK = ["Account holder name: Halcyon Ltd", "Bank name: Example Bank", "Account number: 12345678", "Sort code: 12-34-56"];
+const BANK = ["Account holder name: Halcyon Ltd", "Account number: 12345678", "Sort code: 12-34-56"];
 
 function customer(lines: string[], extra: Partial<ShopifyCustomer> = {}): ShopifyCustomer {
   return {
@@ -116,6 +116,50 @@ describe("customer webhook: Scheme Rules acceptance", () => {
     await ingest(["Accepted terms of service: true"]);
     expect(await db.schemeRulesAcceptance.count()).toBe(1);
   });
+
+  const COMBINED = "Scheme Rules accepted: yes (checkbox ticked), version 1.1, 2026-01-10T09:04:15 UTC, IP 14.96.50.158";
+
+  it("reads version and time from the one-line form, and doesn't keep the IP", async () => {
+    await publishVersion("1.1", new Date("2026-01-01T00:00:00Z"));
+    await ingest([COMBINED]);
+    const c = await clinic();
+    expect(c).toMatchObject({
+      schemeRulesVersion: "1.1",
+      schemeRulesAcceptedAt: new Date("2026-01-10T09:04:15Z"),
+      schemeRulesIssue: null,
+    });
+    const a = await db.schemeRulesAcceptance.findFirst();
+    expect(a).toMatchObject({ version: "1.1", source: "shopify_registration" });
+    expect(JSON.stringify(a)).not.toContain("14.96.50.158");
+
+    await ingest([COMBINED]); // a repeat of the same note adds nothing
+    expect(await db.schemeRulesAcceptance.count()).toBe(1);
+  });
+
+  it("hides the IP address in the stored webhook payload", async () => {
+    await publishVersion("1.1", new Date("2026-01-01T00:00:00Z"));
+    const { redactWebhookPayload } = await import("@/lib/pii");
+    const stored = JSON.stringify(redactWebhookPayload("shopify", "customers/create", customer([COMBINED])));
+    expect(stored).toContain("version 1.1, 2026-01-10T09:04:15 UTC");
+    expect(stored).not.toContain("14.96.50.158");
+  });
+});
+
+describe("parseSchemeRulesAccepted", () => {
+  it.each([
+    ["yes (checkbox ticked), version 1.1, 2026-12-08T09:04:15 UTC, IP 14.96.50.158", "1.1", "2026-12-08T09:04:15.000Z"],
+    ["Yes, version: 2026-01, 2026-02-01 10:30", "2026-01", "2026-02-01T10:30:00.000Z"],
+    ["yes, version 2, 2026-03-01T10:00:00+01:00", "2", "2026-03-01T09:00:00.000Z"],
+    ["1", "1", null],
+    ["2026-01", "2026-01", null],
+    ["yes", null, null],
+    ["no (checkbox not ticked), version 1.1", null, null],
+  ])("%s", async (value, version, at) => {
+    const { parseSchemeRulesAccepted } = await import("@/lib/shopify-transform");
+    const r = parseSchemeRulesAccepted(value);
+    expect(r.version).toBe(version);
+    expect(r.at?.toISOString() ?? null).toBe(at);
+  });
 });
 
 describe("customer webhook: bank details (used directly)", () => {
@@ -123,7 +167,6 @@ describe("customer webhook: bank details (used directly)", () => {
     await ingest(BANK);
     expect((await clinic()).bankDetails).toEqual({
       accountHolderName: "Halcyon Ltd",
-      bankName: "Example Bank",
       accountNumber: "12345678",
       sortCode: "12-34-56",
     });
@@ -133,10 +176,17 @@ describe("customer webhook: bank details (used directly)", () => {
     expect(JSON.stringify(log)).not.toContain("12-34-56");
   });
 
+  it("counts holder, account number and sort code as complete; a 'Bank name' line is ignored", async () => {
+    await ingest(["Bank account name: Halcyon Ltd", "Bank name: Example Bank", "Bank account number: 12345678", "Sort code: 123456"]);
+    const c = await clinic();
+    expect(c.bankDetails).toEqual({ accountHolderName: "Halcyon Ltd", accountNumber: "12345678", sortCode: "12-34-56" });
+    expect(c.bankIssue ?? null).toBeNull();
+  });
+
   it("merges per field: a missing or invalid line never wipes a stored value", async () => {
     await ingest(BANK);
     await ingest(["Account number: 87654321", "Sort code: not-a-code"]);
-    expect((await clinic()).bankDetails).toMatchObject({ accountNumber: "87654321", sortCode: "12-34-56", bankName: "Example Bank" });
+    expect((await clinic()).bankDetails).toMatchObject({ accountNumber: "87654321", sortCode: "12-34-56" });
   });
 
   it("writes no audit entry when nothing changed", async () => {
