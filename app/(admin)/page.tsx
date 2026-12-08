@@ -13,7 +13,7 @@ import { PageHeader, PageBody } from "@/components/shared/page-header";
 import { StatCard } from "@/components/shared/stat-card";
 import { SectionCard } from "@/components/shared/section-card";
 import { StatusPill } from "@/components/shared/status-pill";
-import { CLINIC_STATUS_LABEL, CLINIC_STATUS_TONE, isOnboarding } from "@/lib/clinic-status";
+import { CLINIC_STATUS_LABEL, CLINIC_STATUS_TONE, needsRate } from "@/lib/clinic-status";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { RevenueChart, OrdersByProductChart } from "./dashboard-charts";
@@ -43,7 +43,7 @@ export default async function DashboardPage() {
     : "0.0";
 
   const latestClinics = clinics.slice(0, 5);
-  const pendingClinics = clinics.filter((c) => isOnboarding(c.status));
+  const pendingClinics = clinics.filter((c) => needsRate(c.status));
 
   const integrationHealth = [
     {
@@ -73,7 +73,7 @@ export default async function DashboardPage() {
           <StatCard
             label="Active clinics"
             value={clinics.filter((c) => c.status === "active").length}
-            hint={`${pendingClinics.length} onboarding`}
+            hint={`${pendingClinics.length} need a commission rate`}
             icon={<Building2 className="h-4 w-4" />}
           />
           <StatCard
@@ -107,7 +107,7 @@ export default async function DashboardPage() {
 
           <SectionCard
             title="Onboarding clinics"
-            description={`${pendingClinics.length} new or in progress`}
+            description={`${pendingClinics.length} waiting for a commission rate`}
             actions={
               <Button variant="ghost" size="sm" asChild>
                 <Link href="/approvals">
@@ -134,16 +134,7 @@ export default async function DashboardPage() {
                       Joined {dateFmt(c.joined)}
                     </div>
                   </div>
-                  <StatusPill
-                    tone={
-                      c.agreement === "accepted" ? "success"
-                      : c.agreement === "viewed" ? "info"
-                      : c.agreement === "sent" ? "warning"
-                      : "muted"
-                    }
-                  >
-                    {c.agreement.replace("_", " ")}
-                  </StatusPill>
+                  <StatusPill tone={CLINIC_STATUS_TONE[c.status]}>{CLINIC_STATUS_LABEL[c.status]}</StatusPill>
                 </div>
               ))}
             </div>

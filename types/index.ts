@@ -1,13 +1,6 @@
 /* ─── Enums ─────────────────────────────────────────────────── */
 
-export type ClinicStatus = "new" | "in_progress" | "active" | "suspended" | "inactive" | "pending";
-export type AgreementStatus = "not_sent" | "sent" | "viewed" | "accepted";
-export type ApprovalStage =
-  | "created"
-  | "sent"
-  | "viewed"
-  | "accepted"
-  | "approved";
+export type ClinicStatus = "new" | "active" | "suspended" | "inactive";
 
 export type OrderStatus =
   | "pending"
@@ -37,9 +30,7 @@ export interface Clinic {
   email: string;
   phone?: string;
   status: ClinicStatus;
-  activatedAt?: string | Date | null;
-  agreement: AgreementStatus;
-  commissionPct: number;
+  currentRate: number | null;
   joined?: string | Date | null;
   address?: string;
   website?: string;
@@ -47,7 +38,6 @@ export interface Clinic {
   ordersMtd: number;
   monthSales: number;
   totalCommission: number;
-  loginEmail?: string;
 }
 
 export interface Order {

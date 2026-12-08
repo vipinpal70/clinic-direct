@@ -9,122 +9,139 @@ import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogFooter,
 } from "@/components/ui/dialog";
 
 interface Props {
   clinic: {
     id: string;
-    name: string;
-    email: string;
-    phone: string | null;
-    address: string | null;
     website: string | null;
-    commissionPct: number;
     notes: string | null;
+    status: string;
+    hasRate: boolean;
   };
+  /** Admin, super admin and finance can change the status. */
+  canChangeStatus: boolean;
 }
 
-export function EditClinicDialog({ clinic }: Props) {
+const STATUS_OPTIONS = [
+  { value: "active", label: "Active" },
+  { value: "suspended", label: "Suspended" },
+  { value: "inactive", label: "Inactive" },
+];
+
+/**
+ * Edits the clinic's internal fields. Contact details, VAT and bank details come
+ * from Shopify (edit them there); commission rates have their own section.
+ */
+export function EditClinicDialog({ clinic, canChangeStatus }: Props) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    name: clinic.name,
-    email: clinic.email,
-    phone: clinic.phone ?? "",
-    address: clinic.address ?? "",
-    website: clinic.website ?? "",
-    commissionPct: String(clinic.commissionPct),
-    notes: clinic.notes ?? "",
-  });
-
-  function update(field: keyof typeof form, value: string) {
-    setForm((f) => ({ ...f, [field]: value }));
-  }
+  const [website, setWebsite] = useState(clinic.website ?? "");
+  const [notes, setNotes] = useState(clinic.notes ?? "");
+  const [status, setStatus] = useState(clinic.status);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setLoading(true);
     setError(null);
-
-    const res = await fetch(`/api/clinics/${clinic.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...form,
-        commissionPct: parseFloat(form.commissionPct) || 0,
-      }),
-    });
-
-    setLoading(false);
-
-    if (!res.ok) {
-      const body = await res.json().catch(() => null);
-      setError(body?.error ?? "Failed to update clinic");
-      return;
+    try {
+      const res = await fetch(`/api/clinics/${clinic.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          website,
+          notes,
+          ...(canChangeStatus && status !== clinic.status ? { status } : {}),
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setError(body.error ?? "Could not save the changes.");
+        return;
+      }
+      setOpen(false);
+      router.refresh();
+    } catch {
+      setError("Could not reach the server. Please try again.");
+    } finally {
+      setLoading(false);
     }
-
-    setOpen(false);
-    router.refresh();
   }
 
+  const statusChoices = STATUS_OPTIONS.filter((o) => o.value !== "active" || clinic.hasRate);
+
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <Button size="sm" onClick={() => setOpen(true)}>
+    <>
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
         <Edit className="h-4 w-4" />
-        Edit clinic
+        Edit
       </Button>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Edit clinic</DialogTitle>
-        </DialogHeader>
-        <form className="space-y-4" onSubmit={onSubmit}>
-          {error && (
-            <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {error}
-            </div>
-          )}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="col-span-2">
-              <Label className="text-xs">Name</Label>
-              <Input className="mt-1.5" value={form.name} onChange={(e) => update("name", e.target.value)} required />
-            </div>
-            <div className="col-span-2">
-              <Label className="text-xs">Email</Label>
-              <Input type="email" className="mt-1.5" value={form.email} onChange={(e) => update("email", e.target.value)} required />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Edit clinic</DialogTitle>
+            <DialogDescription>
+              Name, contact, VAT and bank details come from Shopify. Change them there.
+            </DialogDescription>
+          </DialogHeader>
+          <form className="space-y-4" onSubmit={onSubmit}>
+            <div>
+              <Label htmlFor="clinic-website" className="text-xs">Website</Label>
+              <Input
+                id="clinic-website"
+                type="url"
+                value={website}
+                onChange={(e) => setWebsite(e.target.value)}
+                placeholder="https://…"
+                className="mt-1.5"
+              />
             </div>
             <div>
-              <Label className="text-xs">Phone</Label>
-              <Input className="mt-1.5" value={form.phone} onChange={(e) => update("phone", e.target.value)} />
+              <Label htmlFor="clinic-notes" className="text-xs">Internal notes</Label>
+              <textarea
+                id="clinic-notes"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                rows={4}
+                className="mt-1.5 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
+              />
             </div>
-            <div>
-              <Label className="text-xs">Commission %</Label>
-              <Input type="number" min={0} max={100} step={0.5} className="mt-1.5" value={form.commissionPct} onChange={(e) => update("commissionPct", e.target.value)} />
-            </div>
-            <div className="col-span-2">
-              <Label className="text-xs">Address</Label>
-              <Input className="mt-1.5" value={form.address} onChange={(e) => update("address", e.target.value)} />
-            </div>
-            <div className="col-span-2">
-              <Label className="text-xs">Website</Label>
-              <Input className="mt-1.5" value={form.website} onChange={(e) => update("website", e.target.value)} placeholder="https://" />
-            </div>
-            <div className="col-span-2">
-              <Label className="text-xs">Notes</Label>
-              <Input className="mt-1.5" value={form.notes} onChange={(e) => update("notes", e.target.value)} />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button type="submit" disabled={loading}>
-              {loading ? "Saving…" : "Save changes"}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+            {canChangeStatus && clinic.status !== "new" && (
+              <div>
+                <Label htmlFor="clinic-status" className="text-xs">Status</Label>
+                <select
+                  id="clinic-status"
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value)}
+                  className="mt-1.5 h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
+                >
+                  {statusChoices.map((o) => (
+                    <option key={o.value} value={o.value}>{o.label}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Suspended and inactive clinics don&apos;t get new monthly commission records.
+                </p>
+              </div>
+            )}
+            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={loading}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={loading}>
+                {loading ? "Saving…" : "Save"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }

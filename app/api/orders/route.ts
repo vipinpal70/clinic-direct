@@ -61,11 +61,15 @@ export async function POST(req: NextRequest) {
 
     const clinic = await prisma.clinic.findUnique({
       where: { id: input.clinicId },
-      select: { id: true, status: true, activatedAt: true },
+      select: { id: true },
     });
     if (!clinic) throw new ApiError(404, "Clinic not found");
     const placedAt = input.shopifyCreatedAt ? new Date(input.shopifyCreatedAt) : new Date();
-    const { commissionPct, commission } = await orderCommission(clinic, input.total, placedAt);
+    const commission = await orderCommission(clinic.id, {
+      status: "pending",
+      total: input.total,
+      shopifyCreatedAt: placedAt,
+    });
 
     const order = await prisma.order.create({
       data: {
@@ -73,8 +77,7 @@ export async function POST(req: NextRequest) {
         lineItems: input.lineItems as Prisma.InputJsonValue | undefined,
         shopifyCreatedAt: placedAt,
         clinicLink: "manual",
-        commissionPct,
-        commission,
+        ...commission,
       },
     });
 

@@ -16,12 +16,12 @@ datasource db {
 // "not yet approved", kept so old rows still load; prisma/migrate-clinic-status.ts
 // converts them.
 enum ClinicStatus {
-  new
-  in_progress
-  active
-  suspended
-  inactive
-  pending
+  new          // registered from Shopify; no finalised commission rate yet
+  active       // has a finalised commission rate
+  suspended    // set by an admin
+  inactive     // set by an admin
+  in_progress  // legacy (agreement sent); converted by prisma/migrate-scheme-rules.ts
+  pending      // legacy; converted by prisma/migrate-scheme-rules.ts
 }
 
 // Distinguishes clinic records from individual client/patient records —
@@ -29,13 +29,6 @@ enum ClinicStatus {
 enum ClinicTag {
   clinic
   client
-}
-
-enum AgreementStatus {
-  not_sent
-  sent
-  viewed
-  accepted
 }
 
 enum OrderStatus {
@@ -77,8 +70,7 @@ enum UserStatus {
 
 // ─── Embedded (composite) types ───────────────────────────────
 
-// Bank + tax details the clinic supplies via the public intake page —
-// Shopify does not expose these, so they're collected separately.
+// Bank details, from the Shopify customer note (see lib/shopify-ingest.ts).
 type BankDetails {
   accountHolderName String @default("")
   bankName          String @default("")
@@ -86,69 +78,147 @@ type BankDetails {
   sortCode          String @default("")
 }
 
-type TaxExempt {
-  exemptStatus            Boolean @default(false)
-  exemptionTypeCode       String  @default("")
-  exemptionCertificateUrl String  @default("")
-  vatId                   String  @default("")
-}
-
 // ─── Models ───────────────────────────────────────────────────
 
 model Clinic {
   id              String          @id @default(auto()) @map("_id") @db.ObjectId
   name            String
-  code            String          @unique // permanent unique id: CUST-<shopifyId> for Shopify customers; used in portal links
+  code            String          @unique // permanent unique id: CUST-<shopifyId> for Shopify customers
   clinicCode      String?         // business code from the Shopify note; orders match on this (see lib/clinic-code.ts)
   tag             ClinicTag       @default(clinic) // clinic vs individual client/patient
-  shopifyCustomerId String?       // stable Shopify identity — the primary match key on ingest (see lib/shopify-ingest.ts)
-  businessName    String?         // parsed from the Shopify customer note
-  vatNumber       String?         // parsed from the Shopify customer note
+  shopifyCustomerId String?       // stable Shopify identity — the primary match key on ingest
+  businessName    String?         // from the Shopify note
   email           String
   phone           String?
   status          ClinicStatus    @default(new)
-  activatedAt     DateTime?       // first time the clinic became active (signed + admin approved); commission counts orders from here
-  agreement       AgreementStatus @default(not_sent)
-  commissionPct   Float           @default(12)
-  joined          DateTime?       @default(now())
+  joined          DateTime?       @default(now()) // Shopify registration time (customer created_at)
   address         String?
   website         String?
   notes           String?
-  loginEmail      String?
-  loginHash       String?         // bcrypt hash of portal password
 
-  // Profile-completion email tracking. First send is automatic on ingest
-  // (see lib/shopify-ingest.ts); subsequent sends are the admin "Resend" button.
-  emailSentCount  Int             @default(0)
-  emailSentAt     DateTime?
+  // VAT, from the Shopify note (lib/vat.ts). vatRegistered/vatNumber are the
+  // details in use; vatRecordedAt is when they were last recorded.
+  vatRegistered   Boolean?
+  vatNumber       String?
+  vatRecordedAt   DateTime?
+  vatIssue        String?         // why the latest Shopify VAT data couldn't be used (lib/vat.ts VAT_PROBLEM_LABEL)
+  pendingVat      Json?           // { registered, number, receivedAt }: held until the current Scheme Rules are accepted (D13)
 
-  // Clinic-supplied intake (public page → Step 1)
-  bankDetails        BankDetails? // submitted by the clinic itself; never written by webhooks
-  shopifyBankDetails BankDetails? // unconfirmed draft from the Shopify note: only pre-fills the clinic's form, removed on submit
-  taxExempt          TaxExempt?
-  detailsSubmittedAt DateTime?
+  // Latest acceptance of the Scheme Rules version that was current at the time.
+  // Full history: SchemeRulesAcceptance.
+  schemeRulesVersion    String?
+  schemeRulesAcceptedAt DateTime?
+  schemeRulesIssue      String?   // e.g. the note names a version that hasn't been published
 
-  // Per-clinic agreement / consent (Step 2)
-  agreementId            String?   // random id embedded in the public link (queried with code)
-  agreementSnapshot      String?           // frozen HTML at send time — the consent form
-  agreementCommissionPct Float?            // rate offered on the agreement (applied on approval)
-  agreementExpiry        DateTime?
-  agreementSentAt        DateTime?
-  agreementAcceptedAt    DateTime?
-  agreementApprovedAt    DateTime?
-  agreementSignedName    String?
-  agreementLocked        Boolean   @default(false) // once approved, no more edits
+  // Bank details from Shopify, used for self-billed invoices (decided 2026-12-07).
+  bankDetails     BankDetails?
+  bankIssue       String?         // set when the Shopify note's bank details are incomplete or invalid
+
+  welcomeQueuedAt DateTime?       // the welcome email has been queued (or counts as sent)
+
+  // Legacy fields, read only by prisma/migrate-scheme-rules.ts. Remove after it has run.
+  commissionPct       Float?
+  activatedAt         DateTime?
+  agreementApprovedAt DateTime?
+  agreementLocked     Boolean?
+  shopifyBankDetails  BankDetails?
+  emailSentCount      Int?
 
   orders          Order[]
   commissions     Commission[]
   invoices        Invoice[]
+  commissionRates CommissionRate[]
+  schemeAcceptances SchemeRulesAcceptance[]
+  notifications   Notification[]
 
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
   @@index([clinicCode])
   @@index([shopifyCustomerId])
+  @@index([status])
   @@map("clinics")
+}
+
+// A clinic's commission rate from a point in time. Append-only: a change adds a
+// new rate; the one in force at time T is the latest `final` rate with
+// effectiveFrom <= T (lib/commission.ts). A rate that hasn't started yet can be
+// cancelled, which never affects commission already earned.
+model CommissionRate {
+  id            String    @id @default(auto()) @map("_id") @db.ObjectId
+  clinicId      String    @db.ObjectId
+  clinic        Clinic    @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  rate          Float     // percentage, e.g. 12
+  scope         String    @default("all") // which products; "all" for now
+  effectiveFrom DateTime  // UTC
+  status        String    @default("final") // final | cancelled
+  previousRate  Float?    // the rate in force when this one was set
+  reason        String?
+  setById       String?   @db.ObjectId
+  setByEmail    String
+  cancelledAt   DateTime?
+  cancelledByEmail String?
+  createdAt     DateTime  @default(now())
+
+  @@index([clinicId, effectiveFrom])
+  @@map("commission_rates")
+}
+
+// A published Scheme Rules version. "Current" = the most recently published.
+model SchemeRules {
+  id           String   @id @default(auto()) @map("_id") @db.ObjectId
+  version      String   @unique // e.g. "2026-01"; clinics accept it by this name in Shopify
+  title        String
+  documentUrl  String   // where clinics read it (the page or PDF the Shopify form shows)
+  publishedAt  DateTime @default(now())
+  publishedByEmail String
+  createdAt    DateTime @default(now())
+
+  @@index([publishedAt])
+  @@map("scheme_rules")
+}
+
+// Every acceptance of a Scheme Rules version. Append-only.
+model SchemeRulesAcceptance {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  clinicId    String   @db.ObjectId
+  clinic      Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  version     String
+  acceptedAt  DateTime
+  acceptedBy  String?  // name / email given, if any
+  source      String   // shopify_registration | shopify_update | migration
+  dedupeKey   String   @unique // clinicId:version:acceptedAt, so retried webhooks add nothing
+  createdAt   DateTime @default(now())
+
+  @@index([clinicId, acceptedAt])
+  @@map("scheme_rules_acceptances")
+}
+
+// Outgoing emails, sent by the worker (scripts/worker.ts). Each one has an
+// idempotency key, so retries and repeated scans never send it twice.
+model Notification {
+  id             String    @id @default(auto()) @map("_id") @db.ObjectId
+  clinicId       String?   @db.ObjectId
+  clinic         Clinic?   @relation(fields: [clinicId], references: [id], onDelete: SetNull)
+  type           String    // welcome | commission_rate_final | vat_reminder | scheme_rules_weekly
+  idempotencyKey String    @unique
+  payload        Json?     // template data; never bank details
+  relatedVersion String?   // the rate, VAT snapshot or Scheme Rules version it was for
+  status         String    @default("pending") // pending | sending | sent | failed | skipped
+  scheduledAt    DateTime  @default(now())
+  nextAttemptAt  DateTime  @default(now())
+  attempts       Int       @default(0)
+  leaseUntil     DateTime?
+  lockedBy       String?
+  sentAt         DateTime?
+  providerMessageId String?
+  lastError      String?   // no personal data
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([clinicId, createdAt])
+  @@map("notifications")
 }
 
 model Order {
@@ -187,6 +257,8 @@ model Order {
   refundAmount    Float?
   notes           String?
   shopifyCreatedAt DateTime
+  processedAt      DateTime?   // Shopify processed_at; the order time for commission (D6), falling back to shopifyCreatedAt
+  commissionRateId String?     @db.ObjectId // the CommissionRate applied to this order
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 

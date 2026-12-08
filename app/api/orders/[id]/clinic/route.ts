@@ -3,7 +3,8 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { ApiError, handleApiError, requireRole } from "@/lib/api-utils";
 import { ipFromRequest, logAudit } from "@/lib/audit";
-import { commissionForLink, resolveOrderLink, type OrderLink } from "@/lib/order-link";
+import { orderCommission } from "@/lib/commission";
+import { resolveOrderLink, type OrderLink } from "@/lib/order-link";
 import { ADMIN_ROLES } from "@/lib/roles";
 import { displayClinicCode } from "@/lib/utils";
 
@@ -59,7 +60,7 @@ export async function PATCH(req: NextRequest, { params }: Params) {
       where: { id },
       data: {
         ...next,
-        ...(await commissionForLink(next.clinicId, order.total, order.shopifyCreatedAt)),
+        ...(await orderCommission(next.clinicId, order)),
       },
       include: { clinic: { select: CLINIC_LABEL } },
     });

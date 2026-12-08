@@ -1,6 +1,5 @@
 import { prisma } from "@/lib/prisma";
 import { findClinicByCode } from "@/lib/clinic-code";
-import { orderCommission } from "@/lib/commission";
 import type { ClinicCodeRead } from "@/lib/shopify-transform";
 
 // The one set of rules for which clinic an order belongs to, used by webhooks,
@@ -67,20 +66,4 @@ export async function resolveOrderLink(
   return clinic
     ? { clinicId: clinic.id, clinicLink: "payload", clinicCode: read.code }
     : { clinicId: null, clinicLink: "none", clinicCode: read.code };
-}
-
-/** Commission to store on an order for the clinic it is linked to (0 if none). */
-export async function commissionForLink(
-  clinicId: string | null,
-  total: number,
-  placedAt: Date,
-): Promise<{ commissionPct: number; commission: number }> {
-  const clinic = clinicId
-    ? await prisma.clinic.findUnique({
-        where: { id: clinicId },
-        select: { id: true, status: true, activatedAt: true },
-      })
-    : null;
-  if (!clinic) return { commissionPct: 0, commission: 0 };
-  return orderCommission(clinic, total, placedAt);
 }

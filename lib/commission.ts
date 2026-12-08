@@ -1,61 +1,87 @@
+import type { CommissionRate, Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
-/**
- * Commission rate for a clinic, highest priority first:
- *   1. an active clinic-specific rule (`clinic:{id}`) — an explicit override
- *   2. the rate agreed in the clinic's approved agreement (e.g. 10%)
- *   3. the active `default` rule
- *   4. the clinic's own commissionPct (12 unless changed)
- * Before this, a default rule beat the agreed rate.
- */
-export async function resolveCommissionPct(clinicId: string): Promise<number> {
-  const clinicRule = await prisma.commissionRule.findFirst({
-    where: { scope: `clinic:${clinicId}`, active: true, basis: "percentage" },
-    orderBy: { priority: "desc" },
-  });
-  if (clinicRule) return clinicRule.value;
+// Commission rules (decisions D5, D6, D8, D9):
+// - A clinic's rate comes only from its rate history (CommissionRate): the rate
+//   in force at an order's time is the latest `final` rate whose effectiveFrom
+//   is at or before it. No rate in force means no commission.
+// - The order time is Shopify's processed_at, falling back to created_at.
+// - Commission is worked out on the order total after refunds and edits,
+//   including VAT and shipping. Cancelled orders earn nothing.
+// - Every linked order counts, including a clinic's own orders.
 
-  const clinic = await prisma.clinic.findUnique({
-    where: { id: clinicId },
-    select: { commissionPct: true, agreementLocked: true },
-  });
-  if (clinic?.agreementLocked) return clinic.commissionPct;
+type Db = Pick<Prisma.TransactionClient, "commissionRate">;
 
-  const defaultRule = await prisma.commissionRule.findFirst({
+export function computeCommission(amount: number, pct: number): number {
+  return Math.round(amount * pct) / 100;
+}
+
+export function orderTime(order: { processedAt?: Date | null; shopifyCreatedAt: Date }): Date {
+  return order.processedAt ?? order.shopifyCreatedAt;
+}
+
+/** What commission is worked out on: the total after refunds, never below 0. */
+export function commissionBase(order: {
+  status: string;
+  total: number;
+  currentTotal?: number | null;
+}): number {
+  if (order.status === "cancelled") return 0;
+  return Math.max(0, order.currentTotal ?? order.total);
+}
+
+/** The finalised rate in force for a clinic at a moment, if any. */
+export function rateAt(clinicId: string, at: Date, db: Db = prisma): Promise<CommissionRate | null> {
+  return db.commissionRate.findFirst({
+    where: { clinicId, status: "final", effectiveFrom: { lte: at } },
+    orderBy: { effectiveFrom: "desc" },
+  });
+}
+
+/** The next finalised rate that hasn't started yet, if any. */
+export function scheduledRate(clinicId: string, now = new Date(), db: Db = prisma) {
+  return db.commissionRate.findFirst({
+    where: { clinicId, status: "final", effectiveFrom: { gt: now } },
+    orderBy: { effectiveFrom: "asc" },
+  });
+}
+
+export interface OrderCommission {
+  commissionPct: number;
+  commission: number;
+  commissionRateId: string | null;
+}
+
+export interface CommissionOrder {
+  status: string;
+  total: number;
+  currentTotal?: number | null;
+  processedAt?: Date | null;
+  shopifyCreatedAt: Date;
+}
+
+/** Rate and commission to store on an order linked to `clinicId`. */
+export async function orderCommission(
+  clinicId: string | null,
+  order: CommissionOrder,
+  db: Db = prisma,
+): Promise<OrderCommission> {
+  const none = { commissionPct: 0, commission: 0, commissionRateId: null };
+  if (!clinicId) return none;
+  const rate = await rateAt(clinicId, orderTime(order), db);
+  if (!rate) return none;
+  return {
+    commissionPct: rate.rate,
+    commission: computeCommission(commissionBase(order), rate.rate),
+    commissionRateId: rate.id,
+  };
+}
+
+/** The default rule's rate, used only to pre-fill the "new rate" box (D5). */
+export async function suggestedRate(): Promise<number | null> {
+  const rule = await prisma.commissionRule.findFirst({
     where: { scope: "default", active: true, basis: "percentage" },
     orderBy: { priority: "desc" },
   });
-  if (defaultRule) return defaultRule.value;
-
-  return clinic?.commissionPct ?? 12;
-}
-
-export function computeCommission(total: number, pct: number): number {
-  return Math.round(total * pct) / 100;
-}
-
-interface ActivationState {
-  status: string;
-  activatedAt: Date | null;
-}
-
-/**
- * An order earns commission only if it was placed once its clinic was active.
- * Clinics activated before `activatedAt` existed have none and are eligible
- * while active (see prisma/migrate-clinic-status.ts).
- */
-export function earnsCommission(clinic: ActivationState, orderPlacedAt: Date): boolean {
-  if (clinic.activatedAt) return orderPlacedAt >= clinic.activatedAt;
-  return clinic.status === "active";
-}
-
-/** Rate and commission to store on an order for this clinic. */
-export async function orderCommission(
-  clinic: ActivationState & { id: string },
-  total: number,
-  orderPlacedAt: Date,
-): Promise<{ commissionPct: number; commission: number }> {
-  if (!earnsCommission(clinic, orderPlacedAt)) return { commissionPct: 0, commission: 0 };
-  const commissionPct = await resolveCommissionPct(clinic.id);
-  return { commissionPct, commission: computeCommission(total, commissionPct) };
+  return rule?.value ?? null;
 }

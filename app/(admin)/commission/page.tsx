@@ -8,6 +8,9 @@ import { currencyExact, displayClinicCode } from "@/lib/utils";
 import { PeriodSelect } from "./period-select";
 import { RuleDialog } from "./rule-dialog";
 import { RecalculateButton } from "./recalculate-button";
+import { CommissionStatusActions } from "./status-actions";
+import { isCommissionRole } from "@/lib/roles";
+import { getSessionFromCookies } from "@/lib/session";
 
 export const metadata = { title: "Commission" };
 export const dynamic = "force-dynamic";
@@ -30,6 +33,7 @@ interface Props {
 }
 
 export default async function CommissionPage({ searchParams }: Props) {
+  const canApprove = isCommissionRole((await getSessionFromCookies())?.user.role);
   const requested = (await searchParams).period;
   const now = new Date();
   const currentPeriod =
@@ -77,7 +81,7 @@ export default async function CommissionPage({ searchParams }: Props) {
     <>
       <PageHeader
         title="Commission engine"
-        description="Percentage-based rules by clinic, product or category. Handles VAT, refunds and renewals."
+        description="Monthly commission per clinic. Each order earns its clinic&apos;s rate in force when it was placed, on its total after refunds (including VAT)."
         actions={
           <>
             <PeriodSelect period={currentPeriod} periods={periods} />
@@ -112,7 +116,7 @@ export default async function CommissionPage({ searchParams }: Props) {
         {/* Rules — percentage only */}
         <SectionCard
           title="Commission rules"
-          description="Percentage-based · Applied in order, most specific first"
+          description="Only the default rule is used now: it pre-fills the rate box when setting a clinic&apos;s rate. Clinic rates are set on each clinic&apos;s page."
         >
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -168,13 +172,14 @@ export default async function CommissionPage({ searchParams }: Props) {
                   <th className="font-medium py-2.5 text-right">Gross sales</th>
                   <th className="font-medium py-2.5 text-right">Rate</th>
                   <th className="font-medium py-2.5 text-right">Commission</th>
-                  <th className="font-medium py-2.5 pr-5">Status</th>
+                  <th className="font-medium py-2.5">Status</th>
+                  {canApprove && <th className="font-medium py-2.5 pr-5"><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
                 {commissions.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-8 text-center text-sm text-muted-foreground">
+                    <td colSpan={canApprove ? 6 : 5} className="py-8 text-center text-sm text-muted-foreground">
                       No commission run for this period yet — click Recalculate.
                     </td>
                   </tr>
@@ -192,11 +197,17 @@ export default async function CommissionPage({ searchParams }: Props) {
                     <td className="py-3 text-right tabular-nums font-semibold">
                       {currencyExact(c.commission)}
                     </td>
-                    <td className="py-3 pr-5">
+                    <td className="py-3">
                       <StatusPill tone={statusTone[c.status] ?? "muted"}>
                         {c.status}
                       </StatusPill>
+                      {c.invoiceId && <div className="text-xs text-muted-foreground">Invoiced</div>}
                     </td>
+                    {canApprove && (
+                      <td className="py-3 pr-5">
+                        <CommissionStatusActions id={c.id} status={c.status} invoiced={Boolean(c.invoiceId)} />
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -214,6 +225,7 @@ export default async function CommissionPage({ searchParams }: Props) {
                       {currencyExact(commissions.reduce((a, c) => a + c.commission, 0))}
                     </td>
                     <td className="py-3 pr-5" />
+                    {canApprove && <td className="py-3 pr-5" />}
                   </tr>
                 </tfoot>
               )}

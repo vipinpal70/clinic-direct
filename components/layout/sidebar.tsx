@@ -17,6 +17,8 @@ import {
 	LogOut,
 	User,
 	Webhook,
+	BellRing,
+	ScrollText,
 } from "lucide-react";
 import { cn, initials } from "@/lib/utils";
 import { canAccessPath } from "@/lib/roles";
@@ -46,7 +48,8 @@ const NAV = [
 		section: "Operations",
 		items: [
 			{ label: "Clinics", to: "/clinics", icon: Building2 },
-			{ label: "Approvals", to: "/approvals", icon: ClipboardCheck },
+			{ label: "Commission setup", to: "/approvals", icon: ClipboardCheck },
+			{ label: "Reminders", to: "/reminders", icon: BellRing },
 			{ label: "Orders", to: "/orders", icon: ShoppingBag },
 		],
 	},
@@ -69,6 +72,7 @@ const NAV = [
 		section: "System",
 		items: [
 			{ label: "Users", to: "/users", icon: Users },
+			{ label: "Scheme Rules", to: "/scheme-rules", icon: ScrollText },
 			{ label: "Audit", to: "/audit", icon: Webhook },
 		],
 	},

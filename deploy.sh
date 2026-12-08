@@ -128,6 +128,19 @@ else
 
 fi
 
+# -----------------------------
+# Step 4b - Email worker (welcome, commission rate, VAT and Scheme Rules emails)
+# -----------------------------
+# Restarted (not reloaded) so a new build is picked up. The job store makes a
+# restart safe: an email claimed mid-send is retried after its lease expires.
+PM2_WORKER_NAME="${PM2_APP_NAME}-worker"
+echo "📨 Step 4b: Starting/Restarting the email worker..."
+if pm2 describe "$PM2_WORKER_NAME" >/dev/null 2>&1; then
+    pm2 restart "$PM2_WORKER_NAME"
+else
+    pm2 start npm         --name "$PM2_WORKER_NAME"         --cwd "$PROJECT_DIR"         -- run worker
+fi
+
 # Save PM2 process list
 echo "💾 Saving PM2 process list..."
 pm2 save
@@ -152,3 +165,4 @@ echo "=========================================="
 echo ""
 echo "Application Status:"
 pm2 status "$PM2_APP_NAME"
+pm2 status "$PM2_WORKER_NAME"

@@ -6,11 +6,6 @@ import { canAccessPath, homeFor } from "@/lib/roles";
 export async function middleware(req: NextRequest) {
   const pathname = req.nextUrl.pathname;
 
-  // Public clinic portal (intake + consent) — no login required.
-  if (pathname.startsWith("/clinic/")) {
-    return NextResponse.next();
-  }
-
   const accessToken = req.cookies.get(ACCESS_COOKIE)?.value;
   const payload = accessToken ? await verifyAccessToken(accessToken) : null;
   const isLoggedIn = Boolean(payload);

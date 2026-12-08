@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 
 // A clinic has two separate identifiers:
 //   code        permanent unique id (CUST-<shopifyId> for Shopify customers).
-//               Used in portal links and agreement refs — never changes.
+//               Never changes.
 //   clinicCode  the business code from the Shopify note ("Clinic code: …"),
 //               which is what orders carry.
 // Clinics added by hand or CSV, and rows that predate `clinicCode`, keep their

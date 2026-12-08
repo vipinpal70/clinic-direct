@@ -1,6 +1,7 @@
 import { Prisma, type Commission } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { computeCommission, resolveCommissionPct } from "@/lib/commission";
+import { commissionBase, computeCommission, orderTime, rateAt } from "@/lib/commission";
+import { ukMonthRange } from "@/lib/uk-time";
 import { displayClinicCode } from "@/lib/utils";
 
 // Recalculates one month's commission.
@@ -13,9 +14,10 @@ import { displayClinicCode } from "@/lib/utils";
 // - A month whose records were all cancelled stays cancelled.
 // - Extra unpaid records for the same clinic and month are set to £0, so the
 //   same orders can't be paid twice.
+// - Each order earns at the rate in force at its own time (lib/commission.ts),
+//   on its total after refunds.
 // - New records are only created for active clinics. Clinics that aren't active
-//   any more still get their existing unpaid records corrected, using the
-//   orders placed since they were activated.
+//   any more still get their existing unpaid records corrected.
 // Every change is written to the audit log together with the change itself.
 
 export const PERIOD = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -74,8 +76,6 @@ const CLINIC_SELECT = {
   code: true,
   clinicCode: true,
   status: true,
-  activatedAt: true,
-  agreementLocked: true,
 } as const;
 
 type RunClinic = Prisma.ClinicGetPayload<{ select: typeof CLINIC_SELECT }>;
@@ -84,36 +84,61 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 const differs = (a: number, b: number) => Math.abs(a - b) >= 0.005;
 const sum = (rows: Commission[]) => round2(rows.reduce((total, r) => total + r.commission, 0));
 
+/** The billing month in UK time, as UTC instants. */
 export function periodRange(period: string): { start: Date; end: Date } {
-  const [year, month] = period.split("-").map(Number);
-  return { start: new Date(year, month - 1, 1), end: new Date(year, month, 1) };
+  return ukMonthRange(period);
 }
 
-/** What the clinic's orders for the month add up to. */
+/**
+ * What the clinic's orders for the month add up to. Each order uses the rate in
+ * force at its own time, so a month can span a rate change. Orders with no rate
+ * in force (before the clinic's first rate) earn nothing.
+ */
 async function calculate(db: Db, clinic: RunClinic, start: Date, end: Date) {
-  // Clinics activated or approved before activatedAt existed have no date, so
-  // all their orders count. Clinics never approved earn nothing.
-  const eligible =
-    clinic.activatedAt !== null || clinic.status === "active" || clinic.agreementLocked;
-  const from = clinic.activatedAt && clinic.activatedAt > start ? clinic.activatedAt : start;
+  const inMonth = { gte: start, lt: end };
+  const orders = await db.order.findMany({
+    where: {
+      clinicId: clinic.id,
+      OR: [
+        { processedAt: inMonth },
+        {
+          AND: [
+            { OR: [{ processedAt: null }, { processedAt: { isSet: false } }] },
+            { shopifyCreatedAt: inMonth },
+          ],
+        },
+      ],
+    },
+    select: { status: true, total: true, currentTotal: true, processedAt: true, shopifyCreatedAt: true },
+  });
 
-  const orders =
-    eligible && from < end
-      ? await db.order.findMany({
-          where: {
-            clinicId: clinic.id,
-            shopifyCreatedAt: { gte: from, lt: end },
-            status: { notIn: ["cancelled"] },
-          },
-          select: { total: true },
-        })
-      : [];
+  let gross = 0;
+  let commission = 0;
+  let orderCount = 0;
+  const rates = new Set<number>();
+  for (const order of orders) {
+    if (order.status === "cancelled") continue;
+    const rate = await rateAt(clinic.id, orderTime(order), db);
+    if (!rate) continue;
+    const base = commissionBase(order);
+    gross += base;
+    commission += computeCommission(base, rate.rate);
+    rates.add(rate.rate);
+    orderCount++;
+  }
+  gross = round2(gross);
+  commission = round2(commission);
 
-  const gross = round2(orders.reduce((total, o) => total + o.total, 0));
-  const rate = await resolveCommissionPct(clinic.id);
-  const commission = computeCommission(gross, rate);
+  // One rate: record it. Several: record the blended rate the month worked out at.
+  const rate =
+    rates.size === 1
+      ? [...rates][0]
+      : rates.size > 1 && gross > 0
+        ? round2((commission / gross) * 100)
+        : ((await rateAt(clinic.id, new Date(end.getTime() - 1), db))?.rate ?? 0);
+
   return {
-    orderCount: orders.length,
+    orderCount,
     amounts: { gross, rate, commission, vat: round2(commission * VAT_RATE) },
   };
 }

@@ -19,44 +19,90 @@ import { StatusPill } from "@/components/shared/status-pill";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { prisma } from "@/lib/prisma";
-import { detailsPath } from "@/lib/portal-token";
-import { hasBankDetails } from "@/lib/bank-details";
-import { cleanNoteValue } from "@/lib/shopify-transform";
 import { getClinicWithStats } from "@/lib/stats";
 import { currency, dateFmt, relativeTime } from "@/lib/utils";
 import { CLINIC_STATUS_LABEL, CLINIC_STATUS_TONE } from "@/lib/clinic-status";
+import { suggestedRate } from "@/lib/commission";
+import { currentSchemeRules } from "@/lib/scheme-rules";
+import { schemeReminderDue, vatReminderBase, schemeReminderBase } from "@/lib/reminders";
+import { addMonths, formatUk, ukDateTimeParts } from "@/lib/uk-time";
+import { VAT_PROBLEM_LABEL } from "@/lib/vat";
+import { NOTIFICATION_LABEL } from "@/lib/notifications";
+import { isCommissionRole } from "@/lib/roles";
+import { getSessionFromCookies } from "@/lib/session";
 import { EditClinicDialog } from "./edit-clinic-dialog";
-import { AgreementPanel } from "./agreement-panel";
-import { SendAgreementDialog } from "@/components/clinics/send-agreement-dialog";
+import { CommissionRatePanel, type RateRow } from "./commission-rate-panel";
+import { RetryEmailButton } from "./retry-email-button";
 
 interface Props {
   params: Promise<{ id: string }>;
 }
 
+const OBJECT_ID = /^[a-f0-9]{24}$/i;
 
 export async function generateMetadata({ params }: Props) {
   const { id } = await params;
+  if (!OBJECT_ID.test(id)) return { title: "Clinic" };
   const clinic = await prisma.clinic.findUnique({ where: { id }, select: { name: true } });
   return { title: clinic?.name ?? "Clinic" };
 }
 
+const EMAIL_TONE: Record<string, "success" | "warning" | "destructive" | "info" | "muted"> = {
+  sent: "success",
+  pending: "info",
+  sending: "info",
+  failed: "destructive",
+  skipped: "muted",
+};
+
 export default async function ClinicProfilePage({ params }: Props) {
   const { id } = await params;
-  const clinic = await getClinicWithStats(id);
+  if (!OBJECT_ID.test(id)) notFound();
+  const [clinic, session] = await Promise.all([getClinicWithStats(id), getSessionFromCookies()]);
   if (!clinic) notFound();
-  const showBankDraft = !clinic.detailsSubmittedAt && hasBankDetails(clinic.shopifyBankDetails);
+  const canManage = isCommissionRole(session?.user.role);
+  const now = new Date();
 
-  const clinicOrders = await prisma.order.findMany({
-    where: { clinicId: clinic.id },
-    orderBy: { shopifyCreatedAt: "desc" },
-    take: 20,
-  });
+  const [clinicOrders, rates, acceptances, emails, rules, suggested] = await Promise.all([
+    prisma.order.findMany({ where: { clinicId: clinic.id }, orderBy: { shopifyCreatedAt: "desc" }, take: 20 }),
+    prisma.commissionRate.findMany({ where: { clinicId: clinic.id }, orderBy: { effectiveFrom: "desc" } }),
+    prisma.schemeRulesAcceptance.findMany({ where: { clinicId: clinic.id }, orderBy: { acceptedAt: "desc" }, take: 20 }),
+    prisma.notification.findMany({ where: { clinicId: clinic.id }, orderBy: { createdAt: "desc" }, take: 30 }),
+    currentSchemeRules(),
+    suggestedRate(),
+  ]);
+
+  // The rate in force is the latest final rate that has started.
+  const inForce = rates.find((r) => r.status === "final" && r.effectiveFrom <= now) ?? null;
+  const rateRows: RateRow[] = rates.map((r) => ({
+    id: r.id,
+    rate: r.rate,
+    effectiveFrom: r.effectiveFrom.toISOString(),
+    effectiveFromUk: formatUk(r.effectiveFrom),
+    status: r.status,
+    previousRate: r.previousRate,
+    reason: r.reason,
+    setByEmail: r.setByEmail,
+    createdAtUk: formatUk(r.createdAt),
+    cancelledByEmail: r.cancelledByEmail,
+    state:
+      r.status === "cancelled" ? "cancelled" : r.effectiveFrom > now ? "scheduled" : r.id === inForce?.id ? "current" : "past",
+  }));
+
+  const schemeUpToDate = Boolean(rules && clinic.schemeRulesVersion === rules.version);
+  const vatBase = vatReminderBase(clinic);
+  const vatDue = vatBase ? addMonths(vatBase, 11) : null;
+  const schemeBase = schemeReminderBase(clinic);
+  const weeklyFrom = schemeBase ? addMonths(schemeBase, 12) : null;
+  const weekly = rules ? schemeReminderDue(clinic, now) : null;
+  const pending = clinic.pendingVat as { registered?: boolean; number?: string | null; receivedAt?: string } | null;
+  const bank = clinic.bankDetails;
 
   return (
     <>
       <PageHeader
         title={clinic.name}
-        description={`Clinic code: ${clinic.clinicCode ?? "—"} · Unique code: ${clinic.code} · Joined ${dateFmt(clinic.joined)}`}
+        description={`Clinic code: ${clinic.clinicCode ?? "—"} · Unique code: ${clinic.code} · Registered ${dateFmt(clinic.joined)}`}
         actions={
           <>
             <Button variant="outline" size="sm" asChild>
@@ -65,232 +111,240 @@ export default async function ClinicProfilePage({ params }: Props) {
                 All clinics
               </Link>
             </Button>
-            <SendAgreementDialog
-              clinic={{
-                id: clinic.id,
-                name: clinic.name,
-                email: clinic.email,
-                code: clinic.clinicCode ?? clinic.code,
-                commissionPct: clinic.commissionPct,
-                agreement: clinic.agreement,
-                agreementLocked: clinic.agreementLocked,
-              }}
-              variant="default"
-            />
             <EditClinicDialog
               clinic={{
                 id: clinic.id,
-                name: clinic.name,
-                email: clinic.email,
-                phone: clinic.phone,
-                address: clinic.address,
                 website: clinic.website,
-                commissionPct: clinic.commissionPct,
                 notes: clinic.notes,
+                status: clinic.status,
+                hasRate: rates.some((r) => r.status === "final"),
               }}
+              canChangeStatus={canManage}
             />
           </>
         }
       />
       <PageBody>
-        {/* Status + KPIs */}
-        <div className="flex items-center gap-3 flex-wrap">
-          <StatusPill tone={CLINIC_STATUS_TONE[clinic.status]} className="text-sm px-3 py-1">
+        <div className="flex flex-wrap items-center gap-3">
+          <StatusPill tone={CLINIC_STATUS_TONE[clinic.status]} className="px-3 py-1 text-sm">
             {CLINIC_STATUS_LABEL[clinic.status]}
           </StatusPill>
-          {clinic.activatedAt && (
-            <span className="text-xs text-muted-foreground">
-              Active since <strong>{dateFmt(clinic.activatedAt)}</strong>{" "}
-              {new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" }).format(clinic.activatedAt)}
-            </span>
-          )}
-          <StatusPill
-            tone={
-              clinic.agreement === "accepted"
-                ? "success"
-                : clinic.agreement === "viewed"
-                  ? "info"
-                  : clinic.agreement === "sent"
-                    ? "warning"
-                    : "muted"
-            }
-          >
-            Agreement {clinic.agreement.replace("_", " ")}
-          </StatusPill>
-          <span className="text-xs text-muted-foreground ml-1">
-            Commission: <strong>{clinic.commissionPct}%</strong>
+          <span className="text-xs text-muted-foreground">
+            Commission: <strong>{inForce ? `${inForce.rate}%` : "not set"}</strong>
           </span>
+          <StatusPill tone={schemeUpToDate ? "success" : "warning"}>
+            {schemeUpToDate ? "Scheme Rules accepted" : "Scheme Rules acceptance outstanding"}
+          </StatusPill>
+          {clinic.vatIssue && <StatusPill tone="warning">{VAT_PROBLEM_LABEL[clinic.vatIssue] ?? "VAT data problem"}</StatusPill>}
+          {clinic.bankIssue && <StatusPill tone="warning">{clinic.bankIssue}</StatusPill>}
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <StatCard
-            label="Orders MTD"
-            value={clinic.ordersMtd}
-            hint="This month"
-            icon={<ShoppingBag className="h-4 w-4" />}
-          />
-          <StatCard
-            label="Sales MTD"
-            value={currency(clinic.monthSales)}
-            hint="Gross revenue"
-            icon={<TrendingUp className="h-4 w-4" />}
-          />
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          <StatCard label="Orders MTD" value={clinic.ordersMtd} hint="This month" icon={<ShoppingBag className="h-4 w-4" />} />
+          <StatCard label="Sales MTD" value={currency(clinic.monthSales)} hint="Gross revenue" icon={<TrendingUp className="h-4 w-4" />} />
           <StatCard
             label="Commission MTD"
-            value={currency(Math.round((clinic.monthSales * clinic.commissionPct) / 100))}
-            hint={`${clinic.commissionPct}% rate`}
+            value={currency(clinic.commissionMtd)}
+            hint={inForce ? `${inForce.rate}% rate` : "No rate in force"}
             icon={<Percent className="h-4 w-4" />}
           />
-          <StatCard
-            label="Total commission"
-            value={currency(clinic.totalCommission)}
-            hint="All time"
-            icon={<FileText className="h-4 w-4" />}
-          />
+          <StatCard label="Total commission" value={currency(clinic.totalCommission)} hint="All time" icon={<FileText className="h-4 w-4" />} />
         </div>
 
         <Tabs defaultValue="details">
-          <TabsList>
+          <TabsList className="flex-wrap">
             <TabsTrigger value="details">Details</TabsTrigger>
+            <TabsTrigger value="commission">Commission</TabsTrigger>
+            <TabsTrigger value="vat">VAT &amp; Scheme Rules</TabsTrigger>
+            <TabsTrigger value="emails">Emails ({emails.length})</TabsTrigger>
             <TabsTrigger value="orders">Orders ({clinicOrders.length})</TabsTrigger>
-            <TabsTrigger value="onboarding">Onboarding &amp; agreement</TabsTrigger>
           </TabsList>
 
           <TabsContent value="details" className="mt-4 space-y-4">
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <SectionCard title="Contact information">
-                <div className="p-5 space-y-4">
-                  <Field
-                    icon={<Mail className="h-4 w-4" />}
-                    label="Email"
-                    value={clinic.email}
-                  />
-                  {clinic.phone && (
-                    <Field
-                      icon={<Phone className="h-4 w-4" />}
-                      label="Phone"
-                      value={clinic.phone}
-                    />
-                  )}
-                  {clinic.address && (
-                    <Field
-                      icon={<MapPin className="h-4 w-4" />}
-                      label="Address"
-                      value={clinic.address}
-                    />
-                  )}
-                  {clinic.website && (
-                    <Field
-                      icon={<Globe className="h-4 w-4" />}
-                      label="Website"
-                      value={clinic.website}
-                      link
-                    />
-                  )}
-                  <Field
-                    icon={<Calendar className="h-4 w-4" />}
-                    label="Joined"
-                    value={dateFmt(clinic.joined)}
-                  />
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <SectionCard title="Contact information" description="From Shopify. Edit it there.">
+                <div className="space-y-4 p-5">
+                  <Field icon={<Mail className="h-4 w-4" />} label="Email" value={clinic.email || "—"} />
+                  {clinic.phone && <Field icon={<Phone className="h-4 w-4" />} label="Phone" value={clinic.phone} />}
+                  {clinic.address && <Field icon={<MapPin className="h-4 w-4" />} label="Address" value={clinic.address} />}
+                  {clinic.businessName && <Field label="Registered business name" value={clinic.businessName} />}
+                  {clinic.website && <Field icon={<Globe className="h-4 w-4" />} label="Website" value={clinic.website} link />}
+                  <Field icon={<Calendar className="h-4 w-4" />} label="Registered" value={dateFmt(clinic.joined)} />
                 </div>
               </SectionCard>
 
-              <SectionCard title="Commission settings">
-                <div className="p-5 space-y-4">
-                  <Field
-                    icon={<Percent className="h-4 w-4" />}
-                    label="Commission rate"
-                    value={`${clinic.commissionPct}%`}
-                  />
-                  <Field
-                    label="Basis"
-                    value="Percentage of gross order value"
-                  />
-                  <Field label="VAT" value="20% on commission" />
-                  <Field label="Payment terms" value="30 days" />
+              <SectionCard
+                title="Bank details"
+                description="From Shopify, and used for self-billed invoices. Edit them in Shopify."
+              >
+                <div className="grid grid-cols-1 gap-y-4 p-5 md:grid-cols-2">
+                  <Field label="Account holder" value={bank?.accountHolderName || "—"} />
+                  <Field label="Bank name" value={bank?.bankName || "—"} />
+                  <Field label="Account number" value={bank?.accountNumber || "—"} />
+                  <Field label="Sort code" value={bank?.sortCode || "—"} />
                 </div>
+                {clinic.bankIssue && <p className="px-5 pb-5 text-xs text-warning-foreground">{clinic.bankIssue}.</p>}
               </SectionCard>
             </div>
 
             {clinic.notes && (
-              <SectionCard title="Notes">
-                <div className="p-5">
-                  <p className="text-sm text-muted-foreground">{clinic.notes}</p>
-                </div>
+              <SectionCard title="Internal notes">
+                <p className="whitespace-pre-wrap p-5 text-sm text-muted-foreground">{clinic.notes}</p>
               </SectionCard>
             )}
           </TabsContent>
 
-          <TabsContent value="orders" className="mt-4">
-            <SectionCard title="Clinic orders" description={`${clinicOrders.length} orders from this clinic`}>
-              {clinicOrders.length === 0 ? (
-                <EmptyState message="No orders yet for this clinic." />
+          <TabsContent value="commission" className="mt-4">
+            <SectionCard
+              title="Commission rate"
+              description="Each order earns the rate in force when it was placed, on its total after refunds (including VAT)."
+            >
+              <CommissionRatePanel
+                clinicId={clinic.id}
+                clinicName={clinic.name}
+                clinicCode={clinic.clinicCode ?? clinic.code}
+                rates={rateRows}
+                suggestedRate={suggested}
+                nowUk={ukDateTimeParts(now)}
+                canEdit={canManage}
+                hasEmail={Boolean(clinic.email)}
+              />
+            </SectionCard>
+          </TabsContent>
+
+          <TabsContent value="vat" className="mt-4 space-y-4">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <SectionCard title="VAT" description="From Shopify. GB followed by 9 digits.">
+                <div className="space-y-4 p-5">
+                  <Field
+                    label="VAT registered"
+                    value={clinic.vatRegistered === null ? "Not recorded" : clinic.vatRegistered ? "Yes" : "No, not VAT registered in the UK"}
+                  />
+                  <Field label="VAT number" value={clinic.vatNumber ?? "—"} />
+                  <Field label="Last recorded" value={clinic.vatRecordedAt ? formatUk(clinic.vatRecordedAt) : "—"} />
+                  {clinic.vatIssue && (
+                    <p className="rounded-md bg-warning/15 px-3 py-2 text-xs text-warning-foreground">
+                      {VAT_PROBLEM_LABEL[clinic.vatIssue] ?? clinic.vatIssue}. The last valid details are still in use.
+                    </p>
+                  )}
+                  {pending && (
+                    <p className="rounded-md bg-info/10 px-3 py-2 text-xs">
+                      Held: Shopify sent{" "}
+                      <strong>{pending.registered ? pending.number : "not VAT registered"}</strong>
+                      {pending.receivedAt ? ` on ${formatUk(new Date(pending.receivedAt))}` : ""}. It will be used once the
+                      clinic accepts the current Scheme Rules.
+                    </p>
+                  )}
+                </div>
+              </SectionCard>
+
+              <SectionCard
+                title="Scheme Rules"
+                description={rules ? `Current version: ${rules.version}` : "No version published yet"}
+              >
+                <div className="space-y-4 p-5">
+                  <Field
+                    label="Accepted version"
+                    value={clinic.schemeRulesVersion ? `${clinic.schemeRulesVersion}${schemeUpToDate ? " (current)" : " (not current)"}` : "None recorded"}
+                  />
+                  <Field label="Accepted at" value={clinic.schemeRulesAcceptedAt ? formatUk(clinic.schemeRulesAcceptedAt) : "—"} />
+                  {clinic.schemeRulesIssue && (
+                    <p className="rounded-md bg-warning/15 px-3 py-2 text-xs text-warning-foreground">{clinic.schemeRulesIssue}.</p>
+                  )}
+                  <Field
+                    label="11-month VAT reminder"
+                    value={vatDue ? `Due ${formatUk(vatDue)}` : "Not applicable (VAT-registered clinics only)"}
+                  />
+                  <Field
+                    label="Weekly reminders"
+                    value={
+                      !rules
+                        ? "Start once Scheme Rules are published"
+                        : weekly
+                          ? `Being sent weekly (since ${weeklyFrom ? formatUk(weeklyFrom) : "—"})`
+                          : weeklyFrom
+                            ? `From ${formatUk(weeklyFrom)} unless accepted again`
+                            : "—"
+                    }
+                  />
+                </div>
+              </SectionCard>
+            </div>
+
+            <SectionCard title="Acceptance history">
+              {acceptances.length === 0 ? (
+                <EmptyState message="No Scheme Rules acceptances recorded." />
               ) : (
-                <OrderTable orders={clinicOrders} />
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                        <th className="px-5 py-2.5 font-medium">Version</th>
+                        <th className="py-2.5 font-medium">Accepted at</th>
+                        <th className="py-2.5 font-medium">By</th>
+                        <th className="py-2.5 pr-5 font-medium">Source</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {acceptances.map((a) => (
+                        <tr key={a.id}>
+                          <td className="px-5 py-2.5 font-mono text-xs">{a.version}</td>
+                          <td className="py-2.5">{formatUk(a.acceptedAt)}</td>
+                          <td className="py-2.5 text-muted-foreground">{a.acceptedBy ?? "—"}</td>
+                          <td className="py-2.5 pr-5 text-xs text-muted-foreground">{a.source.replace(/_/g, " ")}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
             </SectionCard>
           </TabsContent>
 
-          <TabsContent value="onboarding" className="mt-4 space-y-4">
-            <SectionCard
-              title="Onboarding & agreement"
-              description="Collect clinic details, then send the partnership agreement."
-            >
-              <AgreementPanel
-                clinicId={clinic.id}
-                code={clinic.code}
-                detailsPath={detailsPath(clinic)}
-                agreement={clinic.agreement}
-                commissionPct={clinic.commissionPct}
-                agreementCommissionPct={clinic.agreementCommissionPct ?? null}
-                agreementExpiry={
-                  clinic.agreementExpiry
-                    ? clinic.agreementExpiry.toISOString()
-                    : null
-                }
-                agreementLocked={clinic.agreementLocked}
-                agreementSignedName={clinic.agreementSignedName ?? null}
-                detailsSubmitted={Boolean(clinic.detailsSubmittedAt)}
-                emailSentCount={clinic.emailSentCount}
-                emailSentAt={
-                  clinic.emailSentAt ? clinic.emailSentAt.toISOString() : null
-                }
-              />
-            </SectionCard>
-
-            <SectionCard
-              title={
-                showBankDraft
-                  ? "Bank & tax details from Shopify (not confirmed)"
-                  : "Submitted bank & tax details"
-              }
-              description={
-                clinic.detailsSubmittedAt
-                  ? `Received ${dateFmt(clinic.detailsSubmittedAt)}`
-                  : showBankDraft
-                    ? "Read from the Shopify customer note. Don't pay to these until the clinic has checked and submitted its form."
-                    : "The clinic has not submitted its details yet."
-              }
-            >
-              {clinic.detailsSubmittedAt ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-y-4 p-5">
-                  <Field label="Account holder" value={clinic.bankDetails?.accountHolderName || "—"} />
-                  <Field label="Bank name" value={clinic.bankDetails?.bankName || "—"} />
-                  <Field label="Account number" value={clinic.bankDetails?.accountNumber || "—"} />
-                  <Field label="Sort code" value={clinic.bankDetails?.sortCode || "—"} />
-                  <Field label="VAT number" value={clinic.taxExempt?.vatId || "—"} />
-                </div>
-              ) : showBankDraft ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-y-4 p-5">
-                  <Field label="Account holder" value={clinic.shopifyBankDetails?.accountHolderName || "—"} />
-                  <Field label="Bank name" value={clinic.shopifyBankDetails?.bankName || "—"} />
-                  <Field label="Account number" value={clinic.shopifyBankDetails?.accountNumber || "—"} />
-                  <Field label="Sort code" value={clinic.shopifyBankDetails?.sortCode || "—"} />
-                  <Field label="VAT number" value={cleanNoteValue(clinic.vatNumber) ?? "—"} />
-                </div>
+          <TabsContent value="emails" className="mt-4">
+            <SectionCard title="Emails" description="Sent by the background worker. Retries happen automatically.">
+              {emails.length === 0 ? (
+                <EmptyState message="No emails for this clinic yet." />
               ) : (
-                <EmptyState message="No bank or tax details submitted yet." />
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-border text-left text-xs text-muted-foreground">
+                        <th className="px-5 py-2.5 font-medium">Email</th>
+                        <th className="py-2.5 font-medium">Status</th>
+                        <th className="py-2.5 font-medium">Queued</th>
+                        <th className="py-2.5 font-medium">Sent</th>
+                        <th className="py-2.5 pr-5 font-medium"><span className="sr-only">Actions</span></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border">
+                      {emails.map((n) => (
+                        <tr key={n.id}>
+                          <td className="px-5 py-2.5">
+                            {NOTIFICATION_LABEL[n.type] ?? n.type}
+                            {n.lastError && <div className="text-xs text-muted-foreground">{n.lastError}</div>}
+                          </td>
+                          <td className="py-2.5">
+                            <StatusPill tone={EMAIL_TONE[n.status] ?? "muted"}>{n.status}</StatusPill>
+                            {n.attempts > 1 && <div className="text-xs text-muted-foreground">{n.attempts} attempts</div>}
+                          </td>
+                          <td className="py-2.5 text-xs text-muted-foreground">{formatUk(n.createdAt)}</td>
+                          <td className="py-2.5 text-xs text-muted-foreground">{n.sentAt ? formatUk(n.sentAt) : "—"}</td>
+                          <td className="py-2.5 pr-5 text-right">
+                            {canManage && n.status === "failed" && <RetryEmailButton id={n.id} />}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               )}
+            </SectionCard>
+          </TabsContent>
+
+          <TabsContent value="orders" className="mt-4">
+            <SectionCard title="Clinic orders" description={`Latest ${clinicOrders.length} orders`}>
+              {clinicOrders.length === 0 ? <EmptyState message="No orders yet for this clinic." /> : <OrderTable orders={clinicOrders} />}
             </SectionCard>
           </TabsContent>
         </Tabs>
@@ -299,35 +353,18 @@ export default async function ClinicProfilePage({ params }: Props) {
   );
 }
 
-function Field({
-  icon,
-  label,
-  value,
-  link,
-}: {
-  icon?: React.ReactNode;
-  label: string;
-  value: string;
-  link?: boolean;
-}) {
+function Field({ icon, label, value, link }: { icon?: React.ReactNode; label: string; value: string; link?: boolean }) {
   return (
     <div className="flex items-start gap-3">
-      {icon && (
-        <div className="text-muted-foreground mt-0.5 shrink-0">{icon}</div>
-      )}
-      <div className="flex-1 min-w-0">
+      {icon && <div className="mt-0.5 shrink-0 text-muted-foreground">{icon}</div>}
+      <div className="min-w-0 flex-1">
         <div className="text-xs text-muted-foreground">{label}</div>
         {link ? (
-          <a
-            href={value}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-sm text-primary hover:underline"
-          >
+          <a href={value} target="_blank" rel="noopener noreferrer" className="break-all text-sm text-primary hover:underline">
             {value}
           </a>
         ) : (
-          <div className="text-sm font-medium">{value}</div>
+          <div className="break-words text-sm font-medium">{value}</div>
         )}
       </div>
     </div>
@@ -341,12 +378,12 @@ function OrderTable({ orders }: { orders: OrderRow[] }) {
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
-          <tr className="text-left text-xs text-muted-foreground border-b border-border">
-            <th className="font-medium px-5 py-2.5">Order</th>
-            <th className="font-medium py-2.5 text-right">Total</th>
-            <th className="font-medium py-2.5 text-right">Commission</th>
-            <th className="font-medium py-2.5">Status</th>
-            <th className="font-medium py-2.5 pr-5">Date</th>
+          <tr className="border-b border-border text-left text-xs text-muted-foreground">
+            <th className="px-5 py-2.5 font-medium">Order</th>
+            <th className="py-2.5 text-right font-medium">Total</th>
+            <th className="py-2.5 text-right font-medium">Commission</th>
+            <th className="py-2.5 pl-4 font-medium">Status</th>
+            <th className="py-2.5 pr-5 font-medium">Date</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
@@ -359,14 +396,12 @@ function OrderTable({ orders }: { orders: OrderRow[] }) {
               </td>
               <td className="py-2.5 text-right tabular-nums">{currency(o.total)}</td>
               <td className="py-2.5 text-right tabular-nums text-muted-foreground">
-                {currency(o.commission)}
+                {o.commissionPct ? `${currency(o.commission)} · ${o.commissionPct}%` : currency(o.commission)}
               </td>
-              <td className="py-2.5">
+              <td className="py-2.5 pl-4">
                 <OrderStatusPill status={o.status} />
               </td>
-              <td className="py-2.5 pr-5 text-muted-foreground text-xs">
-                {relativeTime(o.shopifyCreatedAt)}
-              </td>
+              <td className="py-2.5 pr-5 text-xs text-muted-foreground">{relativeTime(o.processedAt ?? o.shopifyCreatedAt)}</td>
             </tr>
           ))}
         </tbody>
@@ -387,9 +422,5 @@ function OrderStatusPill({ status }: { status: string }) {
 }
 
 function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="py-12 text-center text-sm text-muted-foreground">
-      {message}
-    </div>
-  );
+  return <div className="py-12 text-center text-sm text-muted-foreground">{message}</div>;
 }

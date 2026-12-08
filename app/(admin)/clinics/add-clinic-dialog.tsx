@@ -25,7 +25,6 @@ export function AddClinicDialog() {
     code: "",
     email: "",
     phone: "",
-    commissionPct: "12",
   });
 
   function update(field: keyof typeof form, value: string) {
@@ -40,10 +39,7 @@ export function AddClinicDialog() {
     const res = await fetch("/api/clinics", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...form,
-        commissionPct: parseFloat(form.commissionPct) || 0,
-      }),
+      body: JSON.stringify(form),
     });
 
     setLoading(false);
@@ -55,7 +51,7 @@ export function AddClinicDialog() {
     }
 
     setOpen(false);
-    setForm({ name: "", code: "", email: "", phone: "", commissionPct: "12" });
+    setForm({ name: "", code: "", email: "", phone: "" });
     router.refresh();
   }
 
@@ -69,9 +65,8 @@ export function AddClinicDialog() {
         <DialogHeader>
           <DialogTitle>Add clinic</DialogTitle>
           <DialogDescription>
-            Register a new clinic. It starts as New, moves to In progress when
-            the agreement is sent, and becomes Active once the clinic signs and
-            an admin approves it.
+            Register a clinic by hand. It starts as New and becomes Active once
+            admin or finance sets its commission rate on the clinic&apos;s page.
           </DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={onSubmit}>
@@ -91,7 +86,7 @@ export function AddClinicDialog() {
                 onChange={(e) => update("name", e.target.value)}
               />
             </div>
-            <div>
+            <div className="col-span-2">
               <Label htmlFor="code" className="text-xs">Clinic code</Label>
               <Input
                 id="code"
@@ -100,19 +95,6 @@ export function AddClinicDialog() {
                 className="mt-1.5"
                 value={form.code}
                 onChange={(e) => update("code", e.target.value.toUpperCase())}
-              />
-            </div>
-            <div>
-              <Label htmlFor="commissionPct" className="text-xs">Commission %</Label>
-              <Input
-                id="commissionPct"
-                type="number"
-                min={0}
-                max={100}
-                step={0.5}
-                className="mt-1.5"
-                value={form.commissionPct}
-                onChange={(e) => update("commissionPct", e.target.value)}
               />
             </div>
             <div className="col-span-2">

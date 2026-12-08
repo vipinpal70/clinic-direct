@@ -16,7 +16,7 @@ const MAX_PAGES = 20;
 const PAGE_SIZE = "250";
 
 const ORDER_SYNC_FIELDS = [
-  "id", "name", "created_at", "updated_at", "cancelled_at",
+  "id", "name", "created_at", "updated_at", "processed_at", "cancelled_at",
   "note_attributes", "tags", "source_name",
   "financial_status", "fulfillment_status",
   "currency", "total_price", "current_total_price", "subtotal_price",

@@ -44,12 +44,21 @@ saved. The Commission page always previews first, and any month can be chosen.
 It checks every **active** clinic, plus any clinic that already has a record for
 that month:
 
-1. Fetch the clinic's orders for the month, from its `activatedAt` onwards,
-   excluding `cancelled` orders.
-2. `gross` = sum of order totals.
-3. `rate` = `resolveCommissionPct(clinicId)` (`lib/commission.ts`): clinic-specific
-   rule → the approved agreement's rate → default rule → the clinic's own `commissionPct`.
-4. `commission` = `round(gross × rate) / 100`, and `vat` = 20% of it.
+1. Fetch the clinic's orders for the month (UK calendar month, `lib/uk-time.ts`),
+   by order time: Shopify `processed_at`, else `created_at` (D6).
+2. Each order earns the clinic's rate **in force at that order time**, from its
+   rate history (`rateAt` in `lib/commission.ts`). Orders before the clinic's
+   first rate earn nothing; cancelled orders earn nothing.
+3. Each order's base is its total after refunds (`currentTotal`, else `total`),
+   including VAT and shipping (D8/D9). `gross` = sum of the bases.
+4. `commission` = sum of each order's `round(base × rate) / 100`, and `vat` = 20%
+   of it. The record's `rate` is the month's single rate, or the blended rate
+   (`commission ÷ gross`) when the month spans a rate change.
+
+   Example: 10% from 1 June, 15% from 15 June 12:00 UTC. Orders: £100 on 10 June
+   (→ £10), £200 on 20 June (→ £30), £100 on 21 June refunded down to £40
+   (→ £6), £500 cancelled (→ £0). June: gross £340, commission £46, rate 13.53%,
+   VAT £9.20. (`tests/commission-run.test.ts`)
 5. Save the result:
    - **Unpaid (`payable`) with no invoice:** corrected up or down, including to £0.
    - **Approved, paid or invoiced:** locked. If it no longer matches the orders, it
@@ -65,8 +74,10 @@ can't be overwritten. Every change is in the audit log as `commission.recalculat
 ### 2b. Approval — `PATCH /api/commissions/[id]`
 *(`app/api/commissions/[id]/route.ts`)*
 
-Finance reviews commissions and flips their `status`
-(`payable` → `approved` → `paid` / `cancelled`). Only **`approved`** commissions
+Admin, super admin or finance approve commissions from the Commission page (D12):
+`payable` → `approved` / `cancelled`; `approved` → `payable` / `paid` / `cancelled`;
+`cancelled` → `payable`. Invoiced records can only be marked paid, and a £0
+record can't be approved. Only **`approved`** commissions
 are eligible to be invoiced. Every status change is written to the audit log.
 
 ---

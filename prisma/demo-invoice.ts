@@ -54,13 +54,14 @@ const DEMO_ORDERS = [
 ] as const;
 
 // ── Helpers mirrored from product code ─────────────────────────────────────────
-// resolveCommissionPct (lib/commission.ts): clinic rule → default rule → clinic pct.
+// rateAt (lib/commission.ts): the clinic's final rate in force now; for the
+// demo only, fall back to the default rule when the clinic has no rate yet.
 async function resolveCommissionPct(clinicId: string, fallbackPct: number) {
-  const clinicRule = await prisma.commissionRule.findFirst({
-    where: { scope: `clinic:${clinicId}`, active: true, basis: "percentage" },
-    orderBy: { priority: "desc" },
+  const rate = await prisma.commissionRate.findFirst({
+    where: { clinicId, status: "final", effectiveFrom: { lte: new Date() } },
+    orderBy: { effectiveFrom: "desc" },
   });
-  if (clinicRule) return clinicRule.value;
+  if (rate) return rate.rate;
   const defaultRule = await prisma.commissionRule.findFirst({
     where: { scope: "default", active: true, basis: "percentage" },
     orderBy: { priority: "desc" },
@@ -144,7 +145,7 @@ async function run() {
     .toISOString()
     .slice(0, 10)})\n`);
 
-  const rate = await resolveCommissionPct(clinic.id, clinic.commissionPct);
+  const rate = await resolveCommissionPct(clinic.id, 12);
   console.log(`💷 Resolved commission rate: ${rate}%`);
 
   // ── STEP 1: seed demo orders (upsert by shopifyId so reruns don't duplicate) ──

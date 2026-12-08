@@ -1,3 +1,6 @@
+> **Superseded (2026-12):** this is the original planning note. The agreement, portal and
+> `commissionPct` parts no longer apply. Current behaviour: `docs/shopify-spec.md` and `docs/design.md`.
+
 The admin panel ingests data from Shopify. Two raw Shopify API dumps were provided: ↑
 LIST CUSTOMERS.txt (10 customers) and LIST ORDERS.txt (10 orders). Each payload is
 huge and mostly irrelevant. We need to: ↑

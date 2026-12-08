@@ -18,8 +18,8 @@ Pages that need to be created:
     - it login credentials (allow to set and update their login credentials)
 
 - approvals
-  - Clinic approval
-  - Track new clinics through the agreement and admin review pipeline. Commission is disabled until approval.
+  - Commission setup
+  - New clinics wait here until admin or finance sets their first commission rate. Orders earn commission only from that rate's effective time.
 
 - orders
   - list of all the orders

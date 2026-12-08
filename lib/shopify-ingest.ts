@@ -1,9 +1,10 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { commissionForLink, ORDER_LINK_SELECT, resolveOrderLink } from "@/lib/order-link";
-import { hasBankDetails, mergeBankDetails } from "@/lib/bank-details";
+import { orderCommission } from "@/lib/commission";
+import { ORDER_LINK_SELECT, resolveOrderLink } from "@/lib/order-link";
+import { applyProfile } from "@/lib/clinic-profile";
+import { queueWelcome } from "@/lib/reminders";
 import { isClinicCodeTaken } from "@/lib/clinic-code";
-import { sendProfileCompletionEmail } from "@/lib/mailer";
 import {
   codeFromEmail,
   transformCustomer,
@@ -103,77 +104,46 @@ type ClinicRow = NonNullable<Awaited<ReturnType<typeof findExistingClinic>>>;
 interface UpsertResult {
   row: ClinicRow;
   codeConflict: boolean;
-  /** The note's bank details couldn't be saved; everything else was. */
-  bankDraftFailed: boolean;
 }
 
-/**
- * Saves the note's bank details as a draft that pre-fills the clinic's form.
- * Never touches `bankDetails` (what the clinic submitted), and stops once the
- * clinic has submitted. Returns false on failure. The real error is not passed
- * on or logged, because database errors can include the values.
- */
-async function saveBankDraft(row: ClinicRow, record: CustomerRecord): Promise<boolean> {
-  if (row.detailsSubmittedAt || !hasBankDetails(record.noteBankDetails)) return true;
-  const draft = mergeBankDetails(row.shopifyBankDetails, record.noteBankDetails);
-  try {
-    await prisma.clinic.update({ where: { id: row.id }, data: { shopifyBankDetails: draft } });
-    return true;
-  } catch {
-    console.error(`Could not save the bank details draft for clinic ${row.code}`);
-    return false;
-  }
-}
+const profileInput = (record: CustomerRecord) => ({
+  vatRegisteredRaw: record.vatRegisteredRaw,
+  vatNumberRaw: record.vatNumberRaw,
+  schemeRulesVersion: record.schemeRulesVersion,
+  schemeRulesAcceptedAt: record.schemeRulesAcceptedAt,
+  schemeRulesAcceptedBy: record.schemeRulesAcceptedBy,
+  acceptedLegacyTerms: record.acceptedLegacyTerms,
+  bankDetails: record.noteBankDetails,
+});
 
-// Mutable Shopify-sourced fields. Never touched here: `code` (permanent),
-// `status` / `agreement` / `activatedAt` (owned by the send → sign → approve
-// flow; Shopify only seeds them on create), commissionPct and portal login.
+// Shopify-sourced fields. Never touched here: `code` (permanent), `status`
+// (set by commission rates and admins), commission and internal fields.
+// Contact details, VAT, Scheme Rules and bank details are saved in one
+// transaction (lib/clinic-profile.ts).
 async function updateClinic(existing: ClinicRow, record: CustomerRecord): Promise<UpsertResult> {
   const codeConflict =
     record.clinicCode !== null && (await isClinicCodeTaken(record.clinicCode, existing.id));
 
-  const row = await prisma.clinic.update({
-    where: { id: existing.id },
-    data: {
-      name: record.name,
-      // A note without a code, or with someone else's, keeps what is stored.
-      clinicCode: (codeConflict ? null : record.clinicCode) ?? existing.clinicCode,
-      // No tags and no clinic code tells us nothing — keep the classification.
-      tag: record.tagSource === "none" ? existing.tag : record.tag,
-      shopifyCustomerId: existing.shopifyCustomerId?.trim() || record.shopifyCustomerId,
-      businessName: record.businessName,
-      vatNumber: record.vatNumber,
-      email: record.email,
-      phone: record.phone,
-      address: record.address,
-    },
-  });
-  return { row, codeConflict, bankDraftFailed: !(await saveBankDraft(row, record)) };
-}
-
-// Send the profile-completion email on first ingest and record the send. An SMTP
-// failure must never break ingest — we log and move on, leaving the counter at 0
-// so the admin can retry from the "Resend" button.
-async function sendFirstProfileEmail(clinic: {
-  id: string;
-  name: string;
-  code: string;
-  email: string;
-  tag: string;
-}) {
-  if (clinic.tag !== "clinic" || !clinic.email) return;
-  try {
-    await sendProfileCompletionEmail(clinic);
-    await prisma.clinic.update({
-      where: { id: clinic.id },
-      data: { emailSentCount: 1, emailSentAt: new Date() },
+  const row = await prisma.$transaction(async (tx) => {
+    const updated = await tx.clinic.update({
+      where: { id: existing.id },
+      data: {
+        name: record.name,
+        // A note without a code, or with someone else's, keeps what is stored.
+        clinicCode: (codeConflict ? null : record.clinicCode) ?? existing.clinicCode,
+        // No tags and no clinic code tells us nothing — keep the classification.
+        tag: record.tagSource === "none" ? existing.tag : record.tag,
+        shopifyCustomerId: existing.shopifyCustomerId?.trim() || record.shopifyCustomerId,
+        businessName: record.businessName,
+        email: record.email,
+        phone: record.phone,
+        address: record.address,
+      },
     });
-  } catch (error) {
-    console.error(
-      `Failed to send profile-completion email to clinic ${clinic.code}:`,
-      error instanceof Error ? error.message : error,
-    );
-  }
+    await applyProfile(tx, updated, profileInput(record), { isNew: false });
+    return updated;
+  });
+  return { row, codeConflict };
 }
 
 async function upsertCustomer(record: CustomerRecord): Promise<UpsertResult> {
@@ -187,25 +157,24 @@ async function upsertCustomer(record: CustomerRecord): Promise<UpsertResult> {
 
   let row: ClinicRow;
   try {
-    row = await prisma.clinic.create({
-      data: {
-        name: record.name,
-        code: record.code,
-        clinicCode: codeConflict ? null : record.clinicCode,
-        tag: record.tag,
-        shopifyCustomerId: record.shopifyCustomerId,
-        businessName: record.businessName,
-        vatNumber: record.vatNumber,
-        email: record.email,
-        phone: record.phone,
-        status: record.status,
-        agreement: record.agreement,
-        commissionPct: record.commissionPct,
-        joined: record.joined,
-        address: record.address,
-        loginEmail: record.loginEmail,
-        loginHash: record.loginHash,
-      },
+    row = await prisma.$transaction(async (tx) => {
+      const created = await tx.clinic.create({
+        data: {
+          name: record.name,
+          code: record.code,
+          clinicCode: codeConflict ? null : record.clinicCode,
+          tag: record.tag,
+          shopifyCustomerId: record.shopifyCustomerId,
+          businessName: record.businessName,
+          email: record.email,
+          phone: record.phone,
+          status: "new",
+          joined: record.joined,
+          address: record.address,
+        },
+      });
+      await applyProfile(tx, created, profileInput(record), { isNew: true });
+      return created;
     });
   } catch (error) {
     if (!isUniqueViolation(error)) throw error;
@@ -216,11 +185,13 @@ async function upsertCustomer(record: CustomerRecord): Promise<UpsertResult> {
     return updateClinic(raced, record);
   }
 
-  // Before the email, so the form is already filled in when the clinic opens it.
-  const bankDraftFailed = !(await saveBankDraft(row, record));
-  // New clinic → trigger the "complete your profile" email once.
-  await sendFirstProfileEmail(row);
-  return { row, codeConflict, bankDraftFailed };
+  // Queued, not sent here: the worker sends it (and retries if it fails).
+  try {
+    await queueWelcome(row.id);
+  } catch {
+    console.error(`Could not queue the welcome email for clinic ${row.code}; the worker will retry`);
+  }
+  return { row, codeConflict };
 }
 
 export async function ingestCustomers(
@@ -241,23 +212,15 @@ export async function ingestCustomers(
       }
       // Anything stored here is a clinic, whatever its Shopify tags say.
       record.tag = "clinic";
-      const { row, codeConflict, bankDraftFailed } = await upsertCustomer(record);
+      const { row, codeConflict } = await upsertCustomer(record);
       // Report what is actually stored, which can differ from the payload.
       record.code = row.code;
       record.clinicCode = row.clinicCode;
-      record.status = row.status;
-      record.agreement = row.agreement;
       record.tag = row.tag;
       if (codeConflict) {
         errors.push({
           code: row.code,
           error: `Clinic code ${wantedCode} already belongs to another clinic, so it was not saved on ${row.code}`,
-        });
-      }
-      if (bankDraftFailed) {
-        errors.push({
-          code: row.code,
-          error: "The bank details in the customer note could not be saved",
         });
       }
     } catch (error) {
@@ -311,7 +274,15 @@ async function saveOrder(record: OrderRecord) {
   const { details } = record;
   const existing = await prisma.order.findUnique({
     where: { shopifyId: record.shopifyId },
-    select: { ...ORDER_LINK_SELECT, total: true, shopifyCreatedAt: true, shopifyUpdatedAt: true },
+    select: {
+      ...ORDER_LINK_SELECT,
+      status: true,
+      total: true,
+      currentTotal: true,
+      processedAt: true,
+      shopifyCreatedAt: true,
+      shopifyUpdatedAt: true,
+    },
   });
 
   // Webhooks can arrive late or out of order: never replace newer data.
@@ -328,15 +299,19 @@ async function saveOrder(record: OrderRecord) {
 
   const link = await resolveOrderLink(existing, record.clinicCode);
   const total = details?.total ?? existing?.total ?? 0;
-  const placedAt = details ? record.shopifyCreatedAt : (existing?.shopifyCreatedAt ?? record.shopifyCreatedAt);
-  const { commissionPct, commission } = await commissionForLink(link.clinicId, total, placedAt);
+  const commission = await orderCommission(link.clinicId, {
+    status: details?.status ?? existing?.status ?? "pending",
+    total,
+    currentTotal: details ? details.currentTotal : existing?.currentTotal,
+    processedAt: details?.processedAt ?? existing?.processedAt,
+    shopifyCreatedAt: existing?.shopifyCreatedAt ?? record.shopifyCreatedAt,
+  });
   const update = {
     ...details,
     lineItems: details?.lineItems as Prisma.InputJsonValue | undefined,
     total,
     ...link,
-    commissionPct,
-    commission,
+    ...commission,
   };
 
   if (existing) {

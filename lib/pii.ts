@@ -110,6 +110,12 @@ const SAFE_NOTE_KEYS = new Set([
   "business name",
   "vat number",
   "accepted terms of service",
+  "vat registered",
+  "vat registration status",
+  "scheme rules accepted",
+  "scheme rules version",
+  "scheme rules accepted at",
+  // "scheme rules accepted by" is a person's name: stays redacted.
 ]);
 
 /** Hide every note value except known business lines; labels are kept. */

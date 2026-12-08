@@ -1,5 +1,4 @@
 import { PrismaClient } from "@prisma/client";
-import bcrypt from "bcryptjs";
 
 const prisma = new PrismaClient();
 
@@ -35,15 +34,12 @@ const ADMIN_USERS = [
 const COMMISSION_RULES = [
   { scope: "default", scopeLabel: "Default", basis: "percentage", value: 12, appliesToLabel: "All active clinics", priority: 0 },
   { scope: "product:mounjaro", scopeLabel: "Product · Mounjaro", basis: "percentage", value: 15, appliesToLabel: "All clinics", priority: 10 },
-  { scope: "clinic:halcyon", scopeLabel: "Clinic · Halcyon", basis: "percentage", value: 18, appliesToLabel: "Halcyon Clinics", priority: 20 },
   { scope: "category:consultations", scopeLabel: "Category · Consultations", basis: "fixed", value: 8, appliesToLabel: "All clinics", priority: 10 },
   { scope: "category:subscription", scopeLabel: "Subscription renewals", basis: "percentage", value: 10, appliesToLabel: "All subscription orders", priority: 5 },
 ] as const;
 
 async function main() {
   console.log("Seeding database…");
-
-  const passwordHash = await bcrypt.hash("changeme123", 12);
 
   const clinicRecords = await Promise.all(
     CLINICS.map((c) =>
@@ -55,27 +51,41 @@ async function main() {
           code: c.code,
           email: c.email,
           phone: "phone" in c ? c.phone : undefined,
-          status: c.status,
-          agreement: c.agreement,
-          commissionPct: c.commissionPct,
+          // Legacy "pending" clinics have no rate yet → New.
+          status: c.status === "pending" ? "new" : c.status,
           address: "address" in c ? c.address : undefined,
           website: "website" in c ? c.website : undefined,
-          loginEmail: "loginEmail" in c ? c.loginEmail : undefined,
-          loginHash: "loginEmail" in c ? passwordHash : undefined,
           joined: new Date(c.joined),
+          welcomeQueuedAt: new Date(c.joined),
         },
       }),
     ),
   );
 
-  // Fix the clinic-scoped rule to point at Halcyon's real ObjectId.
-  const halcyon = clinicRecords.find((c) => c.code === "HAL-001")!;
-  const rules = COMMISSION_RULES.map((r) =>
-    r.scope === "clinic:halcyon" ? { ...r, scope: `clinic:${halcyon.id}` } : r,
-  );
-  for (const rule of rules) {
+  for (const rule of COMMISSION_RULES) {
     const existing = await prisma.commissionRule.findFirst({ where: { scope: rule.scope } });
     if (!existing) await prisma.commissionRule.create({ data: rule });
+  }
+
+  // Rate history is the only source of rates: one final rate per rated clinic,
+  // effective from the day it joined.
+  const pctByCode = new Map<string, number>(CLINICS.map((c) => [c.code, c.commissionPct]));
+  const pctOf = (clinic: { code: string }) => pctByCode.get(clinic.code) ?? 12;
+  for (const clinic of clinicRecords) {
+    if (clinic.status === "new") continue;
+    const has = await prisma.commissionRate.count({ where: { clinicId: clinic.id } });
+    if (has === 0) {
+      await prisma.commissionRate.create({
+        data: {
+          clinicId: clinic.id,
+          rate: pctOf(clinic),
+          effectiveFrom: clinic.joined ?? clinic.createdAt,
+          status: "final",
+          reason: "Seed data",
+          setByEmail: "seed",
+        },
+      });
+    }
   }
 
   const activeClinics = clinicRecords.filter((c) => c.status === "active");
@@ -85,7 +95,7 @@ async function main() {
       const clinic = activeClinics[i % activeClinics.length];
       const total = Math.round(Math.random() * 900 + 100);
       const status = ORDER_STATUSES[i % ORDER_STATUSES.length];
-      const commission = Math.round((total * clinic.commissionPct) / 100);
+      const commission = Math.round((total * pctOf(clinic)) / 100);
       const product = PRODUCTS[i % PRODUCTS.length];
 
       await prisma.order.create({
@@ -96,7 +106,7 @@ async function main() {
           status,
           total,
           commission,
-          commissionPct: clinic.commissionPct,
+          commissionPct: pctOf(clinic),
           items: Math.floor(Math.random() * 5) + 1,
           customerName: CUSTOMERS[i % CUSTOMERS.length],
           customerEmail: `${CUSTOMERS[i % CUSTOMERS.length].toLowerCase().replace(" ", ".")}@example.com`,
@@ -114,7 +124,7 @@ async function main() {
     });
     if (orders.length === 0) continue;
     const gross = orders.reduce((s, o) => s + o.total, 0);
-    const commission = Math.round((gross * clinic.commissionPct) / 100);
+    const commission = Math.round((gross * pctOf(clinic)) / 100);
     const vat = Math.round(commission * 0.2);
 
     const existing = await prisma.commission.findFirst({ where: { clinicId: clinic.id, period } });
@@ -125,7 +135,7 @@ async function main() {
           period,
           gross,
           commission,
-          rate: clinic.commissionPct,
+          rate: pctOf(clinic),
           vat,
           status: ["approved", "payable", "paid", "approved"][
             activeClinics.indexOf(clinic) % 4

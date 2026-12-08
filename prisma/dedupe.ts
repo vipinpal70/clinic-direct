@@ -47,16 +47,12 @@ type Clinic = Awaited<ReturnType<typeof prisma.clinic.findMany>>[number];
 // Higher score = better survivor (keeps the most admin-entered state).
 function score(c: Clinic): number {
   let s = 0;
-  if (c.agreementSnapshot) s += 100;
-  if (c.detailsSubmittedAt) s += 60;
-  if (c.agreementId) s += 25;
-  if (c.loginHash) s += 15;
+  if (c.schemeRulesAcceptedAt) s += 60;
+  if (c.status === "active" || c.status === "suspended") s += 40;
   if (!isFallbackCode(c.code)) s += 10;
-  if (c.agreementLocked) s += 10;
-  for (const v of [c.phone, c.address, c.website, c.businessName, c.vatNumber, c.bankDetails, c.taxExempt]) {
+  for (const v of [c.phone, c.address, c.website, c.businessName, c.vatNumber, c.bankDetails]) {
     if (v) s += 2;
   }
-  if (c.commissionPct !== 12) s += 1;
   return s;
 }
 
@@ -68,10 +64,9 @@ function pickSurvivor(rows: Clinic[]): Clinic {
 
 // Fields copied loser → survivor when the survivor's is empty.
 const FILL_FIELDS = [
-  "shopifyCustomerId", "clinicCode", "phone", "address", "website", "businessName", "vatNumber",
-  "loginEmail", "loginHash", "bankDetails", "taxExempt", "detailsSubmittedAt",
-  "agreementId", "agreementSnapshot", "agreementCommissionPct", "agreementExpiry",
-  "agreementSentAt", "agreementAcceptedAt", "agreementApprovedAt", "agreementSignedName",
+  "shopifyCustomerId", "clinicCode", "phone", "address", "website", "businessName",
+  "vatRegistered", "vatNumber", "vatRecordedAt", "bankDetails",
+  "schemeRulesVersion", "schemeRulesAcceptedAt", "welcomeQueuedAt",
 ] as const;
 
 async function dedupeClinics() {
@@ -163,6 +158,9 @@ async function dedupeClinics() {
       await prisma.order.updateMany(reassign);
       await prisma.commission.updateMany(reassign);
       await prisma.invoice.updateMany(reassign);
+      await prisma.commissionRate.updateMany(reassign);
+      await prisma.schemeRulesAcceptance.updateMany(reassign);
+      await prisma.notification.updateMany(reassign);
 
       if (Object.keys(fill).length) {
         // Free the real code from the loser first to avoid a @unique clash.

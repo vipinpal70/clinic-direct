@@ -66,6 +66,7 @@ export interface ShopifyOrder {
   currency?: string | null;
   source_name?: string | null;
   updated_at?: string | null;
+  processed_at?: string | null;
   financial_status?: string | null;
   fulfillment_status?: string | null;
   cancelled_at?: string | null;
@@ -77,8 +78,6 @@ export interface ShopifyOrder {
 // ─── Reduced records we persist ───────────────────────────────────
 
 export type ClinicTag = "clinic" | "client";
-export type ClinicStatus = "new" | "in_progress" | "active" | "suspended" | "inactive" | "pending";
-export type AgreementStatus = "not_sent" | "sent" | "viewed" | "accepted";
 export type OrderStatus =
   | "pending"
   | "processing"
@@ -105,17 +104,18 @@ export interface CustomerRecord {
   clinicCode: string | null;
   email: string;
   phone: string | null;
-  status: ClinicStatus;
-  agreement: AgreementStatus;
-  commissionPct: number;
   joined: Date;
   address: string | null;
-  loginEmail: string | null;
-  loginHash: string | null;
   businessName: string | null;
-  vatNumber: string | null;
+  /** Raw VAT lines from the note; checked in lib/clinic-profile.ts. */
+  vatRegisteredRaw: string | null;
+  vatNumberRaw: string | null;
+  schemeRulesVersion: string | null;
+  schemeRulesAcceptedAt: Date | null;
+  schemeRulesAcceptedBy: string | null;
+  acceptedLegacyTerms: boolean;
   shopifyCustomerId: string;
-  /** Unconfirmed, from the note. Must never be returned or logged. */
+  /** Bank details from the note. Must never be returned or logged. */
   noteBankDetails: BankDetailsFields;
 }
 
@@ -165,6 +165,8 @@ export interface OrderDetails {
   source: string | null;
   cancelledAt: Date | null;
   shopifyUpdatedAt: Date | undefined;
+  /** Shopify processed_at: the order time for commission (D6). */
+  processedAt: Date | undefined;
 }
 
 export interface OrderRecord {
@@ -183,6 +185,13 @@ export interface ParsedNote {
   address: string | null;
   businessName: string | null;
   vatNumber: string | null;
+  /** "VAT registered: Yes / No" (raw). */
+  vatRegistered: string | null;
+  /** "Scheme Rules accepted: <version>", "... accepted at: <ISO time>", "... accepted by: <name>". */
+  schemeRulesVersion: string | null;
+  schemeRulesAcceptedAt: Date | null;
+  schemeRulesAcceptedBy: string | null;
+  /** Older notes: "accepted terms of service: true" (counts as version 1, D10). */
   acceptedTerms: boolean;
   bankDetails: BankDetailsFields;
 }
@@ -204,6 +213,10 @@ export function parseCustomerNote(note?: string | null): ParsedNote {
     address: null,
     businessName: null,
     vatNumber: null,
+    vatRegistered: null,
+    schemeRulesVersion: null,
+    schemeRulesAcceptedAt: null,
+    schemeRulesAcceptedBy: null,
     acceptedTerms: false,
     bankDetails: { ...EMPTY_BANK_DETAILS },
   };
@@ -231,6 +244,22 @@ export function parseCustomerNote(note?: string | null): ParsedNote {
         break;
       case "vat number":
         result.vatNumber = value;
+        break;
+      case "vat registered":
+      case "vat registration status":
+        result.vatRegistered = value;
+        break;
+      case "scheme rules accepted":
+      case "scheme rules version":
+        result.schemeRulesVersion = value.slice(0, 40);
+        break;
+      case "scheme rules accepted at": {
+        const at = new Date(value);
+        result.schemeRulesAcceptedAt = isNaN(at.getTime()) ? null : at;
+        break;
+      }
+      case "scheme rules accepted by":
+        result.schemeRulesAcceptedBy = value;
         break;
       case "accepted terms of service":
         result.acceptedTerms = value.toLowerCase() === "true";
@@ -337,11 +366,6 @@ export function transformCustomer(customer: ShopifyCustomer): CustomerRecord {
     .join(" ");
   const name = fullName || parsed.businessName || "Unknown";
 
-  // Every Shopify customer starts as `new` with no agreement: a clinic only
-  // becomes active by signing on the consent page and being approved by an
-  // admin. Shopify's account state and "accepted terms" note are not used.
-  const status: ClinicStatus = "new";
-  const agreement: AgreementStatus = "not_sent";
   const address = parsed.address ?? formatAddress(customer.default_address);
   const joined = customer.created_at ? new Date(customer.created_at) : new Date();
 
@@ -353,15 +377,15 @@ export function transformCustomer(customer: ShopifyCustomer): CustomerRecord {
     clinicCode,
     email: customer.email ?? "",
     phone: customer.phone ?? null,
-    status,
-    agreement,
-    commissionPct: 12,
     joined,
     address,
-    loginEmail: null,
-    loginHash: null,
     businessName: parsed.businessName,
-    vatNumber: parsed.vatNumber,
+    vatRegisteredRaw: parsed.vatRegistered,
+    vatNumberRaw: parsed.vatNumber,
+    schemeRulesVersion: parsed.schemeRulesVersion,
+    schemeRulesAcceptedAt: parsed.schemeRulesAcceptedAt,
+    schemeRulesAcceptedBy: parsed.schemeRulesAcceptedBy,
+    acceptedLegacyTerms: parsed.acceptedTerms,
     shopifyCustomerId: String(customer.id),
     noteBankDetails: parsed.bankDetails,
   };
@@ -486,6 +510,7 @@ export function orderDetails(order: ShopifyOrder): OrderDetails | null {
     source: order.source_name ?? null,
     cancelledAt: toDate(order.cancelled_at) ?? null,
     shopifyUpdatedAt: toDate(order.updated_at),
+    processedAt: toDate(order.processed_at),
   };
 }
 

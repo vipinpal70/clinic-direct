@@ -14,7 +14,10 @@ function parseCsv(text: string): Record<string, string>[] {
   });
 }
 
-/** Bulk-creates or updates clinics from an uploaded CSV (name, code, email, phone, commissionPct). */
+/**
+ * Bulk-creates or updates clinics from an uploaded CSV (name, code, email, phone).
+ * Commission rates are never imported: they are set and finalised per clinic.
+ */
 export async function POST(req: NextRequest) {
   try {
     const session = await requireSession();
@@ -34,7 +37,6 @@ export async function POST(req: NextRequest) {
         name: row.name,
         email: row.email,
         phone: row.phone || undefined,
-        commissionPct: row.commissionPct ? parseFloat(row.commissionPct) : undefined,
       };
 
       if (existing) {
@@ -42,7 +44,7 @@ export async function POST(req: NextRequest) {
         updated++;
       } else {
         await prisma.clinic.create({
-          data: { ...data, code: row.code, commissionPct: data.commissionPct ?? 12 },
+          data: { ...data, code: row.code },
         });
         created++;
       }

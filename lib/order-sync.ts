@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { computeCommission } from "@/lib/commission";
-import { commissionForLink, ORDER_LINK_SELECT, resolveOrderLink } from "@/lib/order-link";
+import { orderCommission } from "@/lib/commission";
+import { ORDER_LINK_SELECT, resolveOrderLink } from "@/lib/order-link";
 import { fetchOrdersForSync, shopifyConfigured } from "@/lib/shopify";
 import {
   isStaleOrder,
@@ -96,8 +96,13 @@ const SYNC_SELECT = {
   ...ORDER_LINK_SELECT,
   id: true,
   number: true,
+  status: true,
   total: true,
+  currentTotal: true,
+  processedAt: true,
+  commission: true,
   commissionPct: true,
+  commissionRateId: true,
   shopifyCreatedAt: true,
   shopifyUpdatedAt: true,
 } as const;
@@ -164,16 +169,20 @@ async function syncOrder(
     link.clinicCode !== (order.clinicCode ?? null);
   if (!apply || (!clinicChanged && !detailsChanged && !linkInfoChanged)) return outcome;
 
-  const total = detailsChanged ? details.total : order.total;
+  // Commission always follows the rate history for the order's time. Rates
+  // can't be backdated, so this only changes when the clinic, total or time does.
+  const commission = await orderCommission(link.clinicId, {
+    status: detailsChanged ? details.status : order.status,
+    total: detailsChanged ? details.total : order.total,
+    currentTotal: detailsChanged ? details.currentTotal : order.currentTotal,
+    processedAt: detailsChanged ? (details.processedAt ?? order.processedAt) : order.processedAt,
+    shopifyCreatedAt: order.shopifyCreatedAt,
+  });
   const data: Prisma.OrderUncheckedUpdateInput = {
     ...link,
     ...(detailsChanged ? { ...details, lineItems: toJson(details.lineItems) } : {}),
+    ...commission,
   };
-  if (clinicChanged) {
-    Object.assign(data, await commissionForLink(link.clinicId, total, order.shopifyCreatedAt));
-  } else if (total !== order.total) {
-    data.commission = computeCommission(total, order.commissionPct);
-  }
   await prisma.order.update({ where: { id }, data });
 
   if (clinicChanged) {

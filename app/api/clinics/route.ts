@@ -13,7 +13,6 @@ const createClinicSchema = z.object({
   phone: z.string().optional(),
   address: z.string().optional(),
   website: z.string().url().optional().or(z.literal("")),
-  commissionPct: z.number().min(0).max(100).default(12),
   notes: z.string().optional(),
 });
 

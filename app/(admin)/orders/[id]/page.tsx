@@ -7,7 +7,7 @@ import { SectionCard } from "@/components/shared/section-card";
 import { StatCard } from "@/components/shared/stat-card";
 import { StatusPill } from "@/components/shared/status-pill";
 import { Button } from "@/components/ui/button";
-import { earnsCommission } from "@/lib/commission";
+import { orderTime, rateAt } from "@/lib/commission";
 import {
   humanise,
   lineTotal,
@@ -48,7 +48,6 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
             code: true,
             clinicCode: true,
             status: true,
-            activatedAt: true,
           },
         },
       },
@@ -85,19 +84,27 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
 
   let commissionNote: string | null = null;
   if (!order.clinic) commissionNote = "No commission, because the order isn't linked to a clinic.";
+  else if (order.status === "cancelled") commissionNote = "No commission, because the order was cancelled.";
   else if (order.commissionPct === 0) {
-    commissionNote = earnsCommission(order.clinic, order.shopifyCreatedAt)
-      ? "The rate saved on this order is 0%."
-      : order.clinic.activatedAt
-        ? `No commission: the order was placed before the clinic was approved on ${when(order.clinic.activatedAt)}.`
-        : "No commission: the clinic hasn't been approved.";
+    const firstRate = await prisma.commissionRate.findFirst({
+      where: { clinicId: order.clinic.id, status: "final" },
+      orderBy: { effectiveFrom: "asc" },
+    });
+    const inForce = await rateAt(order.clinic.id, orderTime(order));
+    commissionNote = inForce
+      ? "No commission was worked out yet. Sync this order to update it."
+      : firstRate
+        ? `No commission: the order was placed before the clinic's first rate took effect on ${when(firstRate.effectiveFrom)}.`
+        : "No commission: the clinic has no finalised commission rate yet.";
+  } else if (order.currentTotal !== null && order.currentTotal !== order.total) {
+    commissionNote = `Worked out on the total after refunds or edits (${money(order.currentTotal, order.currency)}).`;
   }
 
   return (
     <>
       <PageHeader
         title={`Order ${order.number}`}
-        description={`Placed ${when(order.shopifyCreatedAt)}`}
+        description={`Placed ${when(orderTime(order))}`}
         actions={
           <>
             <Button variant="outline" size="sm" asChild>
@@ -290,7 +297,8 @@ export default async function OrderPage({ params }: { params: Promise<{ id: stri
                 {synced ? humanise(order.fulfillmentStatus, "Not shipped") : "—"}
               </Row>
               <Row label="Created from">{humanise(order.source)}</Row>
-              <Row label="Placed">{when(order.shopifyCreatedAt)}</Row>
+              <Row label="Created in Shopify">{when(order.shopifyCreatedAt)}</Row>
+              <Row label="Processed (commission time)">{when(orderTime(order))}</Row>
               <Row label="Updated in Shopify">{when(order.shopifyUpdatedAt)}</Row>
               {order.cancelledAt && <Row label="Cancelled">{when(order.cancelledAt)}</Row>}
               <Row label="Shopify order ID">

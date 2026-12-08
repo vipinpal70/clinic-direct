@@ -29,14 +29,27 @@ async function clinicOrderCommissionAggregates() {
   };
 }
 
+/** Each clinic's rate in force now (lib/commission.ts), from one query. */
+async function currentRates(now = new Date()): Promise<Map<string, number>> {
+  const rates = await prisma.commissionRate.findMany({
+    where: { status: "final", effectiveFrom: { lte: now } },
+    orderBy: { effectiveFrom: "asc" },
+    select: { clinicId: true, rate: true },
+  });
+  // Ascending order, so the latest start for each clinic wins.
+  return new Map(rates.map((r) => [r.clinicId, r.rate]));
+}
+
 export async function getClinicsWithStats() {
-  const [clinics, { ordersByClinic, commissionByClinic }] = await Promise.all([
+  const [clinics, { ordersByClinic, commissionByClinic }, rates] = await Promise.all([
     prisma.clinic.findMany({ orderBy: { createdAt: "desc" } }),
     clinicOrderCommissionAggregates(),
+    currentRates(),
   ]);
 
   return clinics.map((c) => ({
     ...c,
+    currentRate: rates.get(c.id) ?? null,
     ordersMtd: ordersByClinic.get(c.id)?._count._all ?? 0,
     monthSales: ordersByClinic.get(c.id)?._sum.total ?? 0,
     totalCommission: commissionByClinic.get(c.id)?._sum.commission ?? 0,
@@ -50,7 +63,7 @@ export async function getClinicWithStats(id: string) {
     prisma.order.aggregate({
       where: { clinicId: id, shopifyCreatedAt: { gte: start, lt: end } },
       _count: { _all: true },
-      _sum: { total: true },
+      _sum: { total: true, commission: true },
     }),
     prisma.commission.aggregate({
       where: { clinicId: id, status: { not: "cancelled" } },
@@ -64,6 +77,7 @@ export async function getClinicWithStats(id: string) {
     ...clinic,
     ordersMtd: orderAgg._count._all ?? 0,
     monthSales: orderAgg._sum.total ?? 0,
+    commissionMtd: orderAgg._sum.commission ?? 0,
     totalCommission: commissionAgg._sum.commission ?? 0,
   };
 }
