@@ -19,15 +19,14 @@
  *   5. Bank details: an unconfirmed Shopify draft fills empty bankDetails;
  *      where both exist and differ, listed (masked) and left as they are.
  *   6. D10: "accepted terms of service: true" in a stored customer webhook
- *      counts as Scheme Rules version 1, accepted at registration. Needs the
- *      first version published on /scheme-rules; skipped (rerun later) if not.
+ *      counts as Scheme Rules version 1, accepted at registration.
  *   7. Unset the legacy and agreement / portal fields (--unset-legacy only).
  *
  * Output never includes bank details beyond the masked form, emails or names.
  */
 import { PrismaClient, type Prisma } from "@prisma/client";
 import { hasBankDetails, type BankDetailsFields } from "../lib/bank-details";
-import { maskBank } from "../lib/clinic-profile";
+import { LEGACY_TERMS_VERSION, maskBank } from "../lib/clinic-profile";
 import { parseCustomerNote } from "../lib/shopify-transform";
 
 const prisma = new PrismaClient();
@@ -156,12 +155,8 @@ async function main() {
 
   // ── 6. Legacy acceptances (D10) ─────────────────────────────────
   console.log("6. Legacy \"accepted terms of service\" → Scheme Rules version 1:");
-  const versions = await prisma.schemeRules.findMany({ orderBy: { publishedAt: "asc" } });
-  const first = versions[0];
-  const current = versions[versions.length - 1];
-  if (!first) {
-    console.log("   skipped: publish the first version on /scheme-rules, then run this again\n");
-  } else {
+  {
+    const version = LEGACY_TERMS_VERSION;
     const accepted = new Set<string>();
     let cursor: string | undefined;
     for (;;) {
@@ -186,22 +181,19 @@ async function main() {
     for (const c of clinics) {
       if (!c.shopifyCustomerId || !accepted.has(c.shopifyCustomerId) || hasAcceptance.has(c.id)) continue;
       const acceptedAt = c.joined ?? c.createdAt;
-      console.log(`   ${label(c)}: version ${first.version} accepted ${day(acceptedAt)}`);
+      console.log(`   ${label(c)}: version ${version} accepted ${day(acceptedAt)}`);
       added++;
       if (APPLY) {
         await prisma.schemeRulesAcceptance.create({
           data: {
-            clinicId: c.id, version: first.version, acceptedAt, source: "migration",
-            dedupeKey: `${c.id}:${first.version}:${acceptedAt.toISOString()}`,
+            clinicId: c.id, version, acceptedAt, source: "migration",
+            dedupeKey: `${c.id}:${version}:${acceptedAt.toISOString()}`,
           },
         });
-        // Only acceptance of the current version resets the reminder clock.
-        if (first.version === current.version) {
-          await prisma.clinic.update({
-            where: { id: c.id },
-            data: { schemeRulesVersion: first.version, schemeRulesAcceptedAt: acceptedAt },
-          });
-        }
+        await prisma.clinic.update({
+          where: { id: c.id },
+          data: { schemeRulesVersion: version, schemeRulesAcceptedAt: acceptedAt },
+        });
       }
     }
     console.log(`   → ${added} acceptances\n`);

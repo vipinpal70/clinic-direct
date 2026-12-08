@@ -23,7 +23,6 @@ import { getClinicWithStats } from "@/lib/stats";
 import { currency, dateFmt, relativeTime } from "@/lib/utils";
 import { CLINIC_STATUS_LABEL, CLINIC_STATUS_TONE } from "@/lib/clinic-status";
 import { suggestedRate } from "@/lib/commission";
-import { currentSchemeRules } from "@/lib/scheme-rules";
 import { schemeReminderDue, vatReminderBase, schemeReminderBase } from "@/lib/reminders";
 import { addMonths, formatUk, ukDateTimeParts } from "@/lib/uk-time";
 import { VAT_PROBLEM_LABEL } from "@/lib/vat";
@@ -63,12 +62,11 @@ export default async function ClinicProfilePage({ params }: Props) {
   const canManage = isCommissionRole(session?.user.role);
   const now = new Date();
 
-  const [clinicOrders, rates, acceptances, emails, rules, suggested] = await Promise.all([
+  const [clinicOrders, rates, acceptances, emails, suggested] = await Promise.all([
     prisma.order.findMany({ where: { clinicId: clinic.id }, orderBy: { shopifyCreatedAt: "desc" }, take: 20 }),
     prisma.commissionRate.findMany({ where: { clinicId: clinic.id }, orderBy: { effectiveFrom: "desc" } }),
     prisma.schemeRulesAcceptance.findMany({ where: { clinicId: clinic.id }, orderBy: { acceptedAt: "desc" }, take: 20 }),
     prisma.notification.findMany({ where: { clinicId: clinic.id }, orderBy: { createdAt: "desc" }, take: 30 }),
-    currentSchemeRules(),
     suggestedRate(),
   ]);
 
@@ -89,12 +87,12 @@ export default async function ClinicProfilePage({ params }: Props) {
       r.status === "cancelled" ? "cancelled" : r.effectiveFrom > now ? "scheduled" : r.id === inForce?.id ? "current" : "past",
   }));
 
-  const schemeUpToDate = Boolean(rules && clinic.schemeRulesVersion === rules.version);
+  const schemeAccepted = Boolean(clinic.schemeRulesAcceptedAt);
   const vatBase = vatReminderBase(clinic);
   const vatDue = vatBase ? addMonths(vatBase, 11) : null;
   const schemeBase = schemeReminderBase(clinic);
   const weeklyFrom = schemeBase ? addMonths(schemeBase, 12) : null;
-  const weekly = rules ? schemeReminderDue(clinic, now) : null;
+  const weekly = schemeReminderDue(clinic, now);
   const pending = clinic.pendingVat as { registered?: boolean; number?: string | null; receivedAt?: string } | null;
   const bank = clinic.bankDetails;
 
@@ -132,8 +130,8 @@ export default async function ClinicProfilePage({ params }: Props) {
           <span className="text-xs text-muted-foreground">
             Commission: <strong>{inForce ? `${inForce.rate}%` : "not set"}</strong>
           </span>
-          <StatusPill tone={schemeUpToDate ? "success" : "warning"}>
-            {schemeUpToDate ? "Scheme Rules accepted" : "Scheme Rules acceptance outstanding"}
+          <StatusPill tone={schemeAccepted ? "success" : "warning"}>
+            {schemeAccepted ? "Scheme Rules accepted" : "Scheme Rules acceptance outstanding"}
           </StatusPill>
           {clinic.vatIssue && <StatusPill tone="warning">{VAT_PROBLEM_LABEL[clinic.vatIssue] ?? "VAT data problem"}</StatusPill>}
           {clinic.bankIssue && <StatusPill tone="warning">{clinic.bankIssue}</StatusPill>}
@@ -231,7 +229,7 @@ export default async function ClinicProfilePage({ params }: Props) {
                       Held: Shopify sent{" "}
                       <strong>{pending.registered ? pending.number : "not VAT registered"}</strong>
                       {pending.receivedAt ? ` on ${formatUk(new Date(pending.receivedAt))}` : ""}. It will be used once the
-                      clinic accepts the current Scheme Rules.
+                      clinic accepts the Scheme Rules again in Shopify.
                     </p>
                   )}
                 </div>
@@ -239,17 +237,14 @@ export default async function ClinicProfilePage({ params }: Props) {
 
               <SectionCard
                 title="Scheme Rules"
-                description={rules ? `Current version: ${rules.version}` : "No version published yet"}
+                description="As accepted in Shopify."
               >
                 <div className="space-y-4 p-5">
                   <Field
                     label="Accepted version"
-                    value={clinic.schemeRulesVersion ? `${clinic.schemeRulesVersion}${schemeUpToDate ? " (current)" : " (not current)"}` : "None recorded"}
+                    value={clinic.schemeRulesVersion ?? "None recorded"}
                   />
                   <Field label="Accepted at" value={clinic.schemeRulesAcceptedAt ? formatUk(clinic.schemeRulesAcceptedAt) : "—"} />
-                  {clinic.schemeRulesIssue && (
-                    <p className="rounded-md bg-warning/15 px-3 py-2 text-xs text-warning-foreground">{clinic.schemeRulesIssue}.</p>
-                  )}
                   <Field
                     label="11-month VAT reminder"
                     value={vatDue ? `Due ${formatUk(vatDue)}` : "Not applicable (VAT-registered clinics only)"}
@@ -257,13 +252,11 @@ export default async function ClinicProfilePage({ params }: Props) {
                   <Field
                     label="Weekly reminders"
                     value={
-                      !rules
-                        ? "Start once Scheme Rules are published"
-                        : weekly
-                          ? `Being sent weekly (since ${weeklyFrom ? formatUk(weeklyFrom) : "—"})`
-                          : weeklyFrom
-                            ? `From ${formatUk(weeklyFrom)} unless accepted again`
-                            : "—"
+                      weekly
+                        ? `Being sent weekly (since ${weeklyFrom ? formatUk(weeklyFrom) : "—"})`
+                        : weeklyFrom
+                          ? `From ${formatUk(weeklyFrom)} unless accepted again`
+                          : "—"
                     }
                   />
                 </div>

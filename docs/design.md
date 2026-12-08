@@ -20,10 +20,9 @@ All confirmed by the user unless marked **assumed**.
 | D10 | Old `accepted terms of service: true` = version 1, accepted at the registration date. |
 | D11 | Note lines: see `docs/shopify-spec.md`. |
 | D12 | Approve button on the Commission page for admin, super admin and finance. |
-| D13 | A VAT change is held until the current Scheme Rules are accepted. |
+| D13 | A VAT change is held until the clinic accepts the Scheme Rules again (a new acceptance in the same webhook). |
 | D14 | Bank details from webhooks are used directly; no confirmation (2026-12-07). |
-| — | A Scheme Rules version is a name plus a document link (https). |
-| **Assumed** | A note that repeats acceptance of the current version (with no new timestamp) still counts as "current rules accepted" for D13, so a VAT change in that save is applied. |
+| — | Scheme Rules come only from Shopify: the version and time in the note are recorded as sent. There is no list of published versions in the app (2026-12-08). |
 | **Assumed** | A rate is for all products (`scope: "all"`); product rules are not used. |
 | **Assumed** | Rates are 0–100% exclusive of 0. A clinic is stopped by suspending it, not by a 0% rate. |
 | **Assumed** | Existing clinics get no welcome email (the data script marks them as welcomed). |
@@ -57,7 +56,6 @@ Legacy `in_progress` / `pending` are shown as New until the data script converts
 | Model | Purpose | Indexes |
 |---|---|---|
 | `CommissionRate` | Rate history: rate, effectiveFrom (UTC), status final/cancelled, previousRate, reason, who set or cancelled it. | `(clinicId, effectiveFrom)` |
-| `SchemeRules` | Published versions: version, title, documentUrl, publishedAt. | `version` unique |
 | `SchemeRulesAcceptance` | Every acceptance: clinic, version, acceptedAt, source. | `dedupeKey` unique; `(clinicId, acceptedAt)` |
 | `Notification` | Email job store. | `idempotencyKey` unique; status/nextAttemptAt |
 | `Clinic` (new fields) | vatRegistered, vatNumber, vatRecordedAt, vatIssue, pendingVat, schemeRulesVersion, schemeRulesAcceptedAt, schemeRulesIssue, bankIssue, welcomeQueuedAt. | `status` |
@@ -90,12 +88,11 @@ only for the data script. Remove them once it has run with `--unset-legacy`.
 ### Reminder rules
 
 - **VAT (D3):** VAT-registered clinics, not inactive. Clock = the later of VAT
-  recorded and acceptance of the current rules, else registration. Due at +11
+  recorded and the latest Scheme Rules acceptance, else registration. Due at +11
   months; dropped if not sent by +12 months.
-- **Scheme Rules weekly:** clinics that aren't inactive, once a version is
-  published. Clock = last acceptance of the then-current version, else
-  registration. Weekly from +12 months; week n = whole weeks since then.
-  Accepting the current version restarts the clock and stops the emails.
+- **Scheme Rules weekly:** clinics that aren't inactive. Clock = latest
+  acceptance from Shopify, else registration. Weekly from +12 months; week n =
+  whole weeks since then. A new acceptance restarts the clock and stops the emails.
 - After downtime, missed weeks are not sent in a batch: only the current week is.
 
 ## Permissions
@@ -103,7 +100,7 @@ only for the data script. Remove them once it has run with `--unset-legacy`.
 | Action | Roles |
 |---|---|
 | Set or cancel rates, change clinic status, approve commission, retry emails, `/reminders` | super_admin, admin, finance |
-| Publish Scheme Rules (`/scheme-rules`), `/audit` | super_admin, admin |
+| `/audit` | super_admin, admin |
 
 Checked on the server in every API route (`requireRole`) and in middleware for pages.
 

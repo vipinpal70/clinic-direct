@@ -1,6 +1,5 @@
 import type { Clinic, Prisma } from "@prisma/client";
 import { EMPTY_BANK_DETAILS, mergeBankDetails, type BankDetailsFields } from "@/lib/bank-details";
-import { currentSchemeRules, firstSchemeRules } from "@/lib/scheme-rules";
 import { checkVatNumber, parseVatRegistered } from "@/lib/vat";
 
 // What a Shopify customer webhook changes beyond the contact details: VAT,
@@ -62,6 +61,9 @@ export function maskBank(b: BankDetailsFields | null | undefined): string {
 
 type Tx = Prisma.TransactionClient;
 
+/** Version recorded for older notes' "accepted terms of service: true" (D10). */
+export const LEGACY_TERMS_VERSION = "1";
+
 /** Applies VAT, Scheme Rules and bank details from one webhook. */
 export async function applyProfile(
   tx: Tx,
@@ -70,57 +72,50 @@ export async function applyProfile(
   { isNew, now = new Date() }: { isNew: boolean; now?: Date },
 ): Promise<void> {
   const data: Prisma.ClinicUpdateInput = {};
-  const current = await currentSchemeRules(tx);
 
-  // ── Scheme Rules acceptance ─────────────────────────────────────
-  let acceptsCurrent = false;
-  let claimedVersion = input.schemeRulesVersion;
+  // ── Scheme Rules acceptance, exactly as the Shopify note states it ──
+  // There is no list of versions here: whatever version and time Shopify
+  // sends is recorded.
+  let newAcceptance = false;
+  let version = input.schemeRulesVersion?.trim().slice(0, 40) || null;
   let claimedAt = input.schemeRulesAcceptedAt;
   let legacy = false;
-  if (!claimedVersion && input.acceptedLegacyTerms) {
+  if (!version && input.acceptedLegacyTerms) {
     // D10: counts as version 1, accepted at registration, for a clinic with no
-    // acceptance yet. Needs a published first version.
-    const first = await firstSchemeRules(tx);
-    if (first && (await tx.schemeRulesAcceptance.count({ where: { clinicId: clinic.id } })) === 0) {
-      claimedVersion = first.version;
+    // acceptance yet.
+    if ((await tx.schemeRulesAcceptance.count({ where: { clinicId: clinic.id } })) === 0) {
+      version = LEGACY_TERMS_VERSION;
       claimedAt = clinic.joined ?? clinic.createdAt;
       legacy = true;
     }
   }
-  if (claimedVersion) {
-    const version = await tx.schemeRules.findUnique({ where: { version: claimedVersion } });
-    if (!version) {
-      data.schemeRulesIssue = `The Shopify note accepts Scheme Rules version "${claimedVersion}", which hasn't been published here`;
-    } else {
-      data.schemeRulesIssue = null;
-      acceptsCurrent = current?.version === version.version;
-      const latest = await tx.schemeRulesAcceptance.findFirst({
-        where: { clinicId: clinic.id },
-        orderBy: { acceptedAt: "desc" },
-      });
-      // Without a timestamp, only a different version counts as a new acceptance:
-      // unrelated Shopify updates repeat the same note.
-      const stated = claimedAt && claimedAt <= now ? claimedAt : null;
-      const isNewAcceptance = stated ? true : latest?.version !== version.version;
-      if (isNewAcceptance) {
-        const acceptedAt = stated ?? now;
-        const dedupeKey = `${clinic.id}:${version.version}:${acceptedAt.toISOString()}`;
-        if (!(await tx.schemeRulesAcceptance.findUnique({ where: { dedupeKey } }))) {
-          await tx.schemeRulesAcceptance.create({
-            data: {
-              clinicId: clinic.id,
-              version: version.version,
-              acceptedAt,
-              acceptedBy: input.schemeRulesAcceptedBy?.slice(0, 200) || null,
-              source: legacy ? "legacy_terms" : isNew ? "shopify_registration" : "shopify_update",
-              dedupeKey,
-            },
-          });
-          // Only accepting the version current at the time resets the reminder clock.
-          if (acceptsCurrent && (!clinic.schemeRulesAcceptedAt || acceptedAt > clinic.schemeRulesAcceptedAt)) {
-            data.schemeRulesVersion = version.version;
-            data.schemeRulesAcceptedAt = acceptedAt;
-          }
+  if (version) {
+    const latest = await tx.schemeRulesAcceptance.findFirst({
+      where: { clinicId: clinic.id },
+      orderBy: { acceptedAt: "desc" },
+    });
+    // Without a timestamp, only a different version counts as a new acceptance:
+    // unrelated Shopify updates repeat the same note.
+    const stated = claimedAt && claimedAt <= now ? claimedAt : null;
+    if (stated || latest?.version !== version) {
+      const acceptedAt = stated ?? now;
+      const dedupeKey = `${clinic.id}:${version}:${acceptedAt.toISOString()}`;
+      if (!(await tx.schemeRulesAcceptance.findUnique({ where: { dedupeKey } }))) {
+        await tx.schemeRulesAcceptance.create({
+          data: {
+            clinicId: clinic.id,
+            version,
+            acceptedAt,
+            acceptedBy: input.schemeRulesAcceptedBy?.slice(0, 200) || null,
+            source: legacy ? "legacy_terms" : isNew ? "shopify_registration" : "shopify_update",
+            dedupeKey,
+          },
+        });
+        newAcceptance = true;
+        // The latest acceptance restarts the reminder clock.
+        if (!clinic.schemeRulesAcceptedAt || acceptedAt > clinic.schemeRulesAcceptedAt) {
+          data.schemeRulesVersion = version;
+          data.schemeRulesAcceptedAt = acceptedAt;
         }
       }
     }
@@ -137,14 +132,14 @@ export async function applyProfile(
     data.vatIssue = null;
     if (hasStoredVat && sameVat(clinic, vat.vat)) {
       data.pendingVat = null; // back to what's in use
-    } else if (!hasStoredVat || acceptsCurrent) {
-      // First VAT details, or a change that comes with acceptance of the current rules.
+    } else if (!hasStoredVat || newAcceptance) {
+      // First VAT details, or a change that comes with a new Scheme Rules acceptance.
       data.vatRegistered = vat.vat.registered;
       data.vatNumber = vat.vat.number;
       data.vatRecordedAt = now;
       data.pendingVat = null;
     } else {
-      // D13: hold a change until the current Scheme Rules are accepted.
+      // D13: hold a change until the clinic accepts the Scheme Rules again.
       data.pendingVat = { ...vat.vat, receivedAt: now.toISOString() } as Prisma.InputJsonValue;
     }
   }

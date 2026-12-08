@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { db } from "./support/setup";
-import { makeClinic, publishVersion } from "./support/factories";
+import { makeClinic } from "./support/factories";
 
 // The script makes its own PrismaClient: hand it the in-memory database.
 const done = vi.hoisted(() => ({ resolve: () => {} }));
@@ -63,7 +63,6 @@ async function legacyData() {
 describe("data script: migrate-scheme-rules", () => {
   it("previews without writing anything", async () => {
     await legacyData();
-    await publishVersion("1", T("2025-01-01T00:00:00Z"));
     const before = JSON.stringify(await db.clinic.findMany());
     const out = await run();
 
@@ -82,7 +81,6 @@ describe("data script: migrate-scheme-rules", () => {
 
   it("applies every step, and a second run changes nothing", async () => {
     const { a, b, c, d, e, f } = await legacyData();
-    await publishVersion("1", T("2025-01-01T00:00:00Z"));
     await run("--apply");
 
     const rateOf = async (id: string) => db.commissionRate.findFirst({ where: { clinicId: id } });
@@ -107,12 +105,5 @@ describe("data script: migrate-scheme-rules", () => {
     const again = await run("--apply");
     expect(await counts()).toEqual(first);
     expect(again).toContain("→ 0 rates");
-  });
-
-  it("skips legacy acceptances until a version is published", async () => {
-    await legacyData();
-    const out = await run("--apply");
-    expect(out).toContain("skipped: publish the first version");
-    expect(await db.schemeRulesAcceptance.count()).toBe(0);
   });
 });

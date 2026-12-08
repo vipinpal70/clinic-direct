@@ -23,8 +23,3 @@ export function makeRate(clinicId: string, rate: number, effectiveFrom: Date, da
   }) as Promise<{ id: string } & Record<string, unknown>>;
 }
 
-export function publishVersion(version: string, publishedAt: Date) {
-  return db.schemeRules.create({
-    data: { version, title: `Scheme Rules ${version}`, documentUrl: `https://docs.test/${version}.pdf`, publishedAt, publishedByEmail: ADMIN.email },
-  });
-}

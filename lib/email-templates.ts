@@ -123,22 +123,12 @@ export function commissionRateEmail(
   return { subject: "Your Clinic Commission Rate Has Been Finalized", ...render(paragraphs) };
 }
 
-export function vatReminderEmail(
-  clinic: ClinicInfo,
-  data: { schemeRulesVersion: string | null; schemeRulesUrl: string | null },
-  s: Settings = emailSettings(),
-): Email {
+export function vatReminderEmail(clinic: ClinicInfo, s: Settings = emailSettings()): Email {
   const paragraphs = [
     `Dear ${clinic.name},`,
     "It has been almost one year since your VAT information was last recorded.",
     "Please review your VAT details and update them if necessary.",
-    ...(data.schemeRulesVersion
-      ? [
-          `You are also required to confirm your acceptance of the current Scheme Rules (version ${data.schemeRulesVersion}).${
-            data.schemeRulesUrl ? `\nYou can read them here: ${data.schemeRulesUrl}` : ""
-          }`,
-        ]
-      : []),
+    "You are also required to confirm your acceptance of the current Scheme Rules.",
     "Please ensure your information remains accurate and up to date.",
     actionLine(s),
     SIGN_OFF,
@@ -146,17 +136,11 @@ export function vatReminderEmail(
   return { subject: "Action Required – Please Confirm Your VAT Details", ...render(paragraphs, updateLink(s)) };
 }
 
-export function schemeRulesReminderEmail(
-  clinic: ClinicInfo,
-  data: { schemeRulesVersion: string; schemeRulesUrl: string | null },
-  s: Settings = emailSettings(),
-): Email {
+export function schemeRulesReminderEmail(clinic: ClinicInfo, s: Settings = emailSettings()): Email {
   const paragraphs = [
     `Dear ${clinic.name},`,
     "Our records indicate that your VAT details and/or acceptance of the current Scheme Rules require confirmation.",
-    `Please review your VAT registration status, update your VAT number if necessary, and confirm your acceptance of the current Scheme Rules (version ${data.schemeRulesVersion}).${
-      data.schemeRulesUrl ? `\nYou can read them here: ${data.schemeRulesUrl}` : ""
-    }`,
+    "Please review your VAT registration status, update your VAT number if necessary, and confirm your acceptance of the current Scheme Rules.",
     actionLine(s),
     "We will continue sending weekly reminders until this process is completed.",
     SIGN_OFF,

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { db } from "./support/setup";
-import { publishVersion } from "./support/factories";
 import { ingestCustomers } from "@/lib/shopify-ingest";
 import type { ShopifyCustomer } from "@/lib/shopify-transform";
 
@@ -45,25 +44,26 @@ describe("customer webhook: VAT", () => {
     expect((await clinic()).vatIssue).toBe("missing_status");
   });
 
-  it("holds a VAT change until the current Scheme Rules are accepted (D13)", async () => {
-    await publishVersion("1", new Date("2026-01-01T00:00:00Z"));
-    await ingest(["VAT registered: No"]);
-    await publishVersion("2", new Date("2026-06-01T00:00:00Z"));
+  it("holds a VAT change until the clinic accepts the Scheme Rules again (D13)", async () => {
+    const first = "Scheme Rules accepted: yes (checkbox ticked), version 1.1, 2026-01-10T09:00:00 UTC, IP 1.2.3.4";
+    await ingest(["VAT registered: No", first]);
 
-    await ingest(["VAT registered: Yes", "VAT number: GB123456789"]);
+    // Same acceptance repeated: the change is held.
+    await ingest(["VAT registered: Yes", "VAT number: GB123456789", first]);
     let c = await clinic();
     expect(c).toMatchObject({ vatRegistered: false, vatNumber: null });
     expect(c.pendingVat).toMatchObject({ registered: true, number: "GB123456789" });
 
-    await ingest(["VAT registered: Yes", "VAT number: GB123456789", "Scheme Rules accepted: 2"]);
+    // A new acceptance in the same update: the change is used.
+    const again = "Scheme Rules accepted: yes (checkbox ticked), version 1.1, 2026-06-01T09:00:00 UTC, IP 1.2.3.4";
+    await ingest(["VAT registered: Yes", "VAT number: GB123456789", again]);
     c = await clinic();
-    expect(c).toMatchObject({ vatRegistered: true, vatNumber: "GB123456789", pendingVat: null, schemeRulesVersion: "2" });
+    expect(c).toMatchObject({ vatRegistered: true, vatNumber: "GB123456789", pendingVat: null, schemeRulesAcceptedAt: new Date("2026-06-01T09:00:00Z") });
   });
 });
 
 describe("customer webhook: Scheme Rules acceptance", () => {
-  it("records acceptance of the current version and starts the clock", async () => {
-    await publishVersion("1", new Date("2026-01-01T00:00:00Z"));
+  it("records the version and time Shopify sends, and starts the clock", async () => {
     await ingest(["Scheme Rules accepted: 1", "Scheme Rules accepted at: 2026-01-10T09:05:00Z"]);
     const c = await clinic();
     expect(c).toMatchObject({ schemeRulesVersion: "1", schemeRulesAcceptedAt: new Date("2026-01-10T09:05:00Z") });
@@ -72,7 +72,6 @@ describe("customer webhook: Scheme Rules acceptance", () => {
   });
 
   it("adds nothing when the same note arrives again (retries, unrelated updates)", async () => {
-    await publishVersion("1", new Date("2026-01-01T00:00:00Z"));
     const lines = ["Scheme Rules accepted: 1", "Scheme Rules accepted at: 2026-01-10T09:05:00Z"];
     await ingest(lines);
     await ingest(lines);
@@ -84,31 +83,26 @@ describe("customer webhook: Scheme Rules acceptance", () => {
     expect(await db.schemeRulesAcceptance.count()).toBe(1);
   });
 
-  it("records an old version without resetting the clock", async () => {
-    await publishVersion("1", new Date("2026-01-01T00:00:00Z"));
-    await publishVersion("2", new Date("2026-06-01T00:00:00Z"));
-    await ingest(["Scheme Rules accepted: 1", "Scheme Rules accepted at: 2026-07-01T00:00:00Z"]);
-    const c = await clinic();
-    expect(c.schemeRulesAcceptedAt ?? null).toBeNull();
+  it("keeps every acceptance; the latest one sets the clinic's version and clock", async () => {
+    await ingest(["Scheme Rules accepted: 2", "Scheme Rules accepted at: 2026-07-01T00:00:00Z"]);
+    await ingest(["Scheme Rules accepted: 1", "Scheme Rules accepted at: 2026-06-01T00:00:00Z"]); // older, arrives late
+    expect(await clinic()).toMatchObject({ schemeRulesVersion: "2", schemeRulesAcceptedAt: new Date("2026-07-01T00:00:00Z") });
+    expect(await db.schemeRulesAcceptance.count()).toBe(2);
+  });
+
+  it("records any version name; nothing has to be published in the app", async () => {
+    await ingest(["Scheme Rules accepted: 9"]);
+    expect((await clinic()).schemeRulesVersion).toBe("9");
     expect(await db.schemeRulesAcceptance.count()).toBe(1);
   });
 
-  it("flags an unknown version and records nothing", async () => {
-    await publishVersion("1", new Date("2026-01-01T00:00:00Z"));
-    await ingest(["Scheme Rules accepted: 9"]);
-    expect((await clinic()).schemeRulesIssue).toMatch(/"9"/);
-    expect(await db.schemeRulesAcceptance.count()).toBe(0);
-  });
-
   it("ignores a stated acceptance time in the future", async () => {
-    await publishVersion("1", new Date("2026-01-01T00:00:00Z"));
     await ingest(["Scheme Rules accepted: 1", "Scheme Rules accepted at: 2099-01-01T00:00:00Z"]);
     const a = await db.schemeRulesAcceptance.findFirst();
     expect(a!.acceptedAt.getTime()).toBeLessThanOrEqual(Date.now());
   });
 
   it("counts old 'accepted terms of service: true' as version 1 at registration (D10)", async () => {
-    await publishVersion("1", new Date("2025-01-01T00:00:00Z"));
     await ingest(["Accepted terms of service: true"]);
     const c = await clinic();
     expect(c).toMatchObject({ schemeRulesVersion: "1", schemeRulesAcceptedAt: new Date("2026-01-10T09:00:00Z") });
@@ -120,13 +114,11 @@ describe("customer webhook: Scheme Rules acceptance", () => {
   const COMBINED = "Scheme Rules accepted: yes (checkbox ticked), version 1.1, 2026-01-10T09:04:15 UTC, IP 14.96.50.158";
 
   it("reads version and time from the one-line form, and doesn't keep the IP", async () => {
-    await publishVersion("1.1", new Date("2026-01-01T00:00:00Z"));
     await ingest([COMBINED]);
     const c = await clinic();
     expect(c).toMatchObject({
       schemeRulesVersion: "1.1",
       schemeRulesAcceptedAt: new Date("2026-01-10T09:04:15Z"),
-      schemeRulesIssue: null,
     });
     const a = await db.schemeRulesAcceptance.findFirst();
     expect(a).toMatchObject({ version: "1.1", source: "shopify_registration" });
@@ -137,7 +129,6 @@ describe("customer webhook: Scheme Rules acceptance", () => {
   });
 
   it("hides the IP address in the stored webhook payload", async () => {
-    await publishVersion("1.1", new Date("2026-01-01T00:00:00Z"));
     const { redactWebhookPayload } = await import("@/lib/pii");
     const stored = JSON.stringify(redactWebhookPayload("shopify", "customers/create", customer([COMBINED])));
     expect(stored).toContain("version 1.1, 2026-01-10T09:04:15 UTC");

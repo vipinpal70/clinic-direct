@@ -101,13 +101,12 @@ model Clinic {
   vatNumber       String?
   vatRecordedAt   DateTime?
   vatIssue        String?         // why the latest Shopify VAT data couldn't be used (lib/vat.ts VAT_PROBLEM_LABEL)
-  pendingVat      Json?           // { registered, number, receivedAt }: held until the current Scheme Rules are accepted (D13)
+  pendingVat      Json?           // { registered, number, receivedAt }: held until the clinic accepts the Scheme Rules again (D13)
 
   // Latest acceptance of the Scheme Rules version that was current at the time.
   // Full history: SchemeRulesAcceptance.
   schemeRulesVersion    String?
   schemeRulesAcceptedAt DateTime?
-  schemeRulesIssue      String?   // e.g. the note names a version that hasn't been published
 
   // Bank details from Shopify, used for self-billed invoices (decided 2026-12-07).
   bankDetails     BankDetails?
@@ -164,19 +163,6 @@ model CommissionRate {
 }
 
 // A published Scheme Rules version. "Current" = the most recently published.
-model SchemeRules {
-  id           String   @id @default(auto()) @map("_id") @db.ObjectId
-  version      String   @unique // e.g. "2026-01"; clinics accept it by this name in Shopify
-  title        String
-  documentUrl  String   // where clinics read it (the page or PDF the Shopify form shows)
-  publishedAt  DateTime @default(now())
-  publishedByEmail String
-  createdAt    DateTime @default(now())
-
-  @@index([publishedAt])
-  @@map("scheme_rules")
-}
-
 // Every acceptance of a Scheme Rules version. Append-only.
 model SchemeRulesAcceptance {
   id          String   @id @default(auto()) @map("_id") @db.ObjectId

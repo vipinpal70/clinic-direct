@@ -3,7 +3,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { db } from "./support/setup";
-import { makeClinic, makeRate, publishVersion } from "./support/factories";
+import { makeClinic, makeRate } from "./support/factories";
 import { canAccessPath } from "@/lib/roles";
 
 // The signed-in user for each request.
@@ -17,7 +17,6 @@ vi.mock("@/lib/session", () => ({
 
 import * as clinicRates from "@/app/api/clinics/[id]/commission-rates/route";
 import * as rateById from "@/app/api/commission-rates/[id]/route";
-import * as schemeRules from "@/app/api/scheme-rules/route";
 import * as clinicById from "@/app/api/clinics/[id]/route";
 import * as commissionById from "@/app/api/commissions/[id]/route";
 
@@ -79,26 +78,6 @@ describe("setting a commission rate", () => {
     session.role = "support";
     const res = await rateById.PATCH(req(`/api/commission-rates/${r.id}`, "PATCH", { action: "cancel" }), params(r.id));
     expect(res.status).toBe(403);
-  });
-});
-
-describe("Scheme Rules", () => {
-  const body = { version: "1", title: "Scheme Rules", documentUrl: "https://docs.test/v1.pdf" };
-
-  it("only admins publish a version", async () => {
-    session.role = "finance";
-    expect((await schemeRules.POST(req("/api/scheme-rules", "POST", body))).status).toBe(403);
-    session.role = "admin";
-    expect((await schemeRules.POST(req("/api/scheme-rules", "POST", body))).status).toBeLessThan(300);
-    expect(await db.schemeRules.count()).toBe(1);
-  });
-
-  it("refuses a duplicate version and a non-https link", async () => {
-    await publishVersion("1", new Date());
-    expect((await schemeRules.POST(req("/api/scheme-rules", "POST", body))).status).toBeGreaterThanOrEqual(400);
-    const http = await schemeRules.POST(req("/api/scheme-rules", "POST", { ...body, version: "2", documentUrl: "http://docs.test/v2.pdf" }));
-    expect(http.status).toBe(400);
-    expect(await db.schemeRules.count()).toBe(1);
   });
 });
 
@@ -168,10 +147,8 @@ describe("page access", () => {
     ["finance", "/commission", true],
     ["finance", "/clinics/abc", true],
     ["finance", "/reminders", true],
-    ["finance", "/scheme-rules", false],
     ["finance", "/audit", false],
     ["support", "/reminders", false],
-    ["admin", "/scheme-rules", true],
     ["super_admin", "/audit", true],
   ])("%s → %s: %s", (role, p, allowed) => {
     expect(canAccessPath(role, p)).toBe(allowed);

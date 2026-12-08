@@ -9,7 +9,6 @@ const UNIQUE: Record<string, string[][]> = {
   order: [["shopifyId"]],
   invoice: [["number"]],
   notification: [["idempotencyKey"]],
-  schemeRules: [["version"]],
   schemeRulesAcceptance: [["dedupeKey"]],
   adminUser: [["email"]],
 };

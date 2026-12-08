@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import { db, mailFailures, sentMail } from "./support/setup";
-import { ADMIN, makeClinic, publishVersion } from "./support/factories";
+import { ADMIN, makeClinic } from "./support/factories";
 import { finaliseRate, cancelRate } from "@/lib/commission-rates";
 import { queueNotification } from "@/lib/notifications";
 import { schemeReminderDue, vatReminderDue } from "@/lib/reminders";
@@ -224,7 +224,6 @@ describe("weekly Scheme Rules reminder", () => {
   });
 
   it("is sent once a week, and stops once the current version is accepted", async () => {
-    await publishVersion("1", T("2024-01-01T00:00:00Z"));
     const clinic = await makeClinic({ ...welcomed, status: "active", schemeRulesVersion: "1", schemeRulesAcceptedAt: T("2025-03-01T12:00:00Z") });
     const week0 = T("2026-03-02T00:00:00Z");
     await tickAt(week0);
@@ -237,8 +236,9 @@ describe("weekly Scheme Rules reminder", () => {
     expect(sentMail).toHaveLength(2);
   });
 
-  it("is not sent until a version has been published", async () => {
-    await makeClinic({ ...welcomed, status: "active", joined: T("2024-01-01T00:00:00Z") });
-    expect((await tickAt(T("2026-03-02T00:00:00Z"))).queued.scheme).toBe(0);
+  it("starts 12 months after registration for a clinic that never accepted", async () => {
+    await makeClinic({ ...welcomed, status: "active", joined: T("2025-03-01T00:00:00Z"), createdAt: T("2025-03-01T00:00:00Z") });
+    expect((await tickAt(T("2026-02-28T00:00:00Z"))).queued.scheme).toBe(0);
+    expect((await tickAt(T("2026-03-02T00:00:00Z"))).queued.scheme).toBe(1);
   });
 });

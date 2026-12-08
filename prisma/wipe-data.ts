@@ -3,13 +3,13 @@
  *
  *   npx tsx prisma/wipe-data.ts                                 # preview: counts only, deletes nothing
  *   npx tsx prisma/wipe-data.ts --apply --confirm=<db name>     # delete
- *   ... --keep-config                                           # also keep commission rules and Scheme Rules versions
+ *   ... --keep-config                                           # also keep commission rules
  *
  * KEPT:    admin_users (logins, roles, passwords, 2FA), sessions (nobody is
  *          signed out), integration_configs (integration credentials).
  * DELETED: clinics, orders, commissions, invoices, commission rates, Scheme
  *          Rules acceptances, emails, audit log, webhook logs and captures,
- *          sync jobs. Also commission rules and Scheme Rules versions, unless
+ *          sync jobs. Also commission rules, unless
  *          --keep-config is given.
  *
  * This can't be undone. Back up first (Atlas snapshot or mongodump), and stop
@@ -26,7 +26,7 @@ const KEEP_CONFIG = args.includes("--keep-config");
 const confirm = args.find((a) => a.startsWith("--confirm="))?.slice("--confirm=".length);
 
 const KEEP = ["admin_users", "sessions", "integration_configs"];
-const CONFIG = ["commission_rules", "scheme_rules"];
+const CONFIG = ["commission_rules"];
 
 // Collection → Prisma model. Order doesn't matter to MongoDB, but children go first.
 const MODELS: [collection: string, model: string][] = [
@@ -42,7 +42,6 @@ const MODELS: [collection: string, model: string][] = [
   ["webhook_logs", "webhookLog"],
   ["sync_jobs", "syncJob"],
   ["commission_rules", "commissionRule"],
-  ["scheme_rules", "schemeRules"],
 ];
 
 type Delegate = { count: () => Promise<number>; deleteMany: () => Promise<{ count: number }> };

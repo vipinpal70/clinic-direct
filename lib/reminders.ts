@@ -1,7 +1,6 @@
 import type { Clinic } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { queueNotification } from "@/lib/notifications";
-import { currentSchemeRules } from "@/lib/scheme-rules";
 import { addMonths } from "@/lib/uk-time";
 
 // The two reminder rules. They are deliberately separate:
@@ -11,8 +10,8 @@ import { addMonths } from "@/lib/uk-time";
 //    last recorded, whichever is later. Not sent if 12 months have already
 //    passed: the weekly reminder covers that.
 // 2. Weekly Scheme Rules reminder (all clinics): from 12 months after the
-//    clinic last accepted the Scheme Rules version current at the time (or its
-//    registration, if it never has), every 7 days until it accepts again.
+//    clinic last accepted the Scheme Rules in Shopify (or its registration, if
+//    it never has), every 7 days until it accepts again.
 //
 // Each reminder's idempotency key names the record it was worked out from, so
 // a clinic that updates gets a fresh schedule, and nothing is queued twice.
@@ -47,7 +46,7 @@ export function vatReminderDue(c: ReminderClinic, now: Date): { base: Date; dueA
   return { base, dueAt };
 }
 
-/** When the 12-month clock started: the last acceptance of the then-current version. */
+/** When the 12-month clock started: the clinic's latest Scheme Rules acceptance. */
 export function schemeReminderBase(c: ReminderClinic): Date | null {
   if (!remindable(c)) return null;
   return c.schemeRulesAcceptedAt ?? c.joined ?? c.createdAt;
@@ -87,7 +86,6 @@ export async function scheduleReminders(now = new Date()): Promise<{ vat: number
     where: { tag: "clinic", status: { not: "inactive" } },
     select: { ...CLINIC_FIELDS, welcomeQueuedAt: true },
   });
-  const rules = await currentSchemeRules();
 
   for (const c of clinics) {
     const vat = vatReminderDue(c, now);
@@ -102,14 +100,12 @@ export async function scheduleReminders(now = new Date()): Promise<{ vat: number
       if (queued) counts.vat++;
     }
 
-    // Nothing to accept until a version has been published.
-    const scheme = rules ? schemeReminderDue(c, now) : null;
+    const scheme = schemeReminderDue(c, now);
     if (scheme) {
       const queued = await queueNotification({
         clinicId: c.id,
         type: "scheme_rules_weekly",
         idempotencyKey: schemeReminderKey(c.id, scheme.base, scheme.week),
-        relatedVersion: rules!.version,
         payload: { base: scheme.base.toISOString(), week: scheme.week },
       });
       if (queued) counts.scheme++;

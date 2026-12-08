@@ -6,7 +6,6 @@ import { StatusPill } from "@/components/shared/status-pill";
 import { Button } from "@/components/ui/button";
 import { prisma } from "@/lib/prisma";
 import { needsRate } from "@/lib/clinic-status";
-import { currentSchemeRules } from "@/lib/scheme-rules";
 import { VAT_PROBLEM_LABEL } from "@/lib/vat";
 import { dateFmt, displayClinicCode } from "@/lib/utils";
 
@@ -16,15 +15,12 @@ export const dynamic = "force-dynamic";
 // New clinics wait here until Admin or Finance finalise a commission rate on
 // the clinic's page. There is no agreement or approval step any more.
 export default async function CommissionSetupPage() {
-  const [clinics, rules] = await Promise.all([
-    prisma.clinic.findMany({
-      where: { tag: "clinic", status: { not: "inactive" } },
-      orderBy: { createdAt: "desc" },
-    }),
-    currentSchemeRules(),
-  ]);
+  const clinics = await prisma.clinic.findMany({
+    where: { tag: "clinic", status: { not: "inactive" } },
+    orderBy: { createdAt: "desc" },
+  });
   const waiting = clinics.filter((c) => needsRate(c.status));
-  const problems = clinics.filter((c) => !needsRate(c.status) && (c.vatIssue || c.bankIssue || c.schemeRulesIssue));
+  const problems = clinics.filter((c) => !needsRate(c.status) && (c.vatIssue || c.bankIssue));
 
   return (
     <>
@@ -39,7 +35,6 @@ export default async function CommissionSetupPage() {
         >
           <ClinicList
             clinics={waiting}
-            currentVersion={rules?.version ?? null}
             empty="Every clinic has a commission rate."
             action="Set rate"
           />
@@ -50,7 +45,7 @@ export default async function CommissionSetupPage() {
             title="Shopify data to fix"
             description="Active clinics whose latest Shopify details couldn't all be used."
           >
-            <ClinicList clinics={problems} currentVersion={rules?.version ?? null} empty="" action="View" />
+            <ClinicList clinics={problems} empty="" action="View" />
           </SectionCard>
         )}
       </PageBody>
@@ -62,12 +57,10 @@ type Row = Awaited<ReturnType<typeof prisma.clinic.findMany>>[number];
 
 function ClinicList({
   clinics,
-  currentVersion,
   empty,
   action,
 }: {
   clinics: Row[];
-  currentVersion: string | null;
   empty: string;
   action: string;
 }) {
@@ -89,12 +82,11 @@ function ClinicList({
               {displayClinicCode(c)} · {c.email || "No email"} · Registered {dateFmt(c.joined)}
             </div>
             <div className="mt-1 flex flex-wrap gap-1.5">
-              {currentVersion && c.schemeRulesVersion !== currentVersion && (
+              {!c.schemeRulesAcceptedAt && (
                 <StatusPill tone="warning">Scheme Rules not accepted</StatusPill>
               )}
               {c.vatIssue && <StatusPill tone="warning">{VAT_PROBLEM_LABEL[c.vatIssue] ?? "VAT problem"}</StatusPill>}
               {c.bankIssue && <StatusPill tone="warning">Bank details incomplete</StatusPill>}
-              {c.schemeRulesIssue && <StatusPill tone="warning">Unknown Scheme Rules version</StatusPill>}
               {!c.email && <StatusPill tone="destructive">No email address</StatusPill>}
             </div>
           </div>

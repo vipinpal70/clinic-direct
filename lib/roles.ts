@@ -17,8 +17,8 @@ export const COMMISSION_ROLES = ["super_admin", "admin", "finance"] as const;
 /** Paths a finance user is allowed to open (prefix match). */
 const FINANCE_ALLOWED = ["/invoices", "/profile", "/commission", "/clinics", "/reminders", "/approvals"];
 
-/** Paths only ADMIN_ROLES may open: raw webhook data, and publishing Scheme Rules. */
-const ADMIN_ONLY = ["/audit", "/scheme-rules"];
+/** Paths only ADMIN_ROLES may open: raw webhook data. */
+const ADMIN_ONLY = ["/audit"];
 
 /** Paths only COMMISSION_ROLES may open. */
 const COMMISSION_ONLY = ["/reminders"];

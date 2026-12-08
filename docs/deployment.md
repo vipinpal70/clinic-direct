@@ -44,11 +44,8 @@ npx tsx prisma/migrate-scheme-rules.ts --apply
 
 Then, in the app:
 
-1. Sign in as an admin and **publish Scheme Rules version 1** on `/scheme-rules`.
-2. Run the data script once more with `--apply` to record legacy acceptances
-   (step 6, D10). The other steps are already done and change nothing.
-3. Check the clinic list, rates and **Commission setup** page.
-4. Once happy (for example after a week), remove the old fields:
+1. Check the clinic list, rates and **Commission setup** page.
+2. Once happy (for example after a week), remove the old fields:
    `npx tsx prisma/migrate-scheme-rules.ts --apply --unset-legacy`.
    Then delete the legacy field block from `prisma/schema.prisma` (marked
    "Legacy fields") and run `npm run db:generate`.
@@ -72,10 +69,10 @@ reports a conflict, stop and investigate. Don't use `--accept-data-loss`.
 - The data script marks existing clinics as welcomed **before** the worker
   starts. The worker would only welcome clinics created in the last 7 days in
   any case, so old clinics are never emailed.
-- Weekly Scheme Rules reminders start only once a version is published. When you
-  publish version 1, clinics registered more than 12 months ago without an
-  acceptance get their first reminder within a minute. That is the rule (weekly
-  from 12 months). If you want to delay it, stop the worker first
+- Weekly Scheme Rules reminders go to every clinic whose latest acceptance (or
+  registration, if none) is 12 months old or more. Clinics registered more than
+  12 months ago without an acceptance get their first reminder within a minute
+  of the worker starting. If you want to delay it, stop the worker first
   (`pm2 stop clinic-direct-worker`) and start it when ready.
 - VAT reminders need a recorded VAT status. Existing clinics have none until
   their next Shopify update, so none are sent at first.
@@ -126,8 +123,8 @@ pm2 logs clinic-direct-worker --lines 50
   commission run. They have only been tested against an in-memory fake, not
   real Atlas.
 - **Shopify note format:** the store must write the lines in
-  `docs/shopify-spec.md`. An unpublished Scheme Rules version name is flagged
-  and ignored.
+  `docs/shopify-spec.md`. Scheme Rules versions are recorded exactly as Shopify
+  sends them.
 - **Invoice wording:** self-billed invoices still say "under your partnership
   agreement" (`lib/invoice-pdf.ts`, `lib/mailer.ts`). Check whether this should
   now refer to the Scheme Rules.

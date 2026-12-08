@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { db } from "./support/setup";
-import { makeClinic, publishVersion } from "./support/factories";
+import { makeClinic } from "./support/factories";
 
 // The script makes its own PrismaClient: hand it the in-memory database.
 const done = vi.hoisted(() => ({ resolve: () => {} }));
@@ -47,7 +47,6 @@ async function seed() {
   await db.order.create({ data: { shopifyId: "o1", number: "#1", clinicId: c.id, total: 10, shopifyCreatedAt: new Date() } });
   await db.auditLog.create({ data: { userEmail: "a", action: "x", target: "y" } });
   await db.commissionRule.create({ data: { scope: "default", scopeLabel: "Default", basis: "percentage", value: 12, appliesToLabel: "All" } });
-  await publishVersion("1", new Date());
 }
 
 const counts = async () => ({
@@ -58,7 +57,6 @@ const counts = async () => ({
   orders: await db.order.count(),
   audit: await db.auditLog.count(),
   rules: await db.commissionRule.count(),
-  scheme: await db.schemeRules.count(),
 });
 
 describe("wipe-data script", () => {
@@ -82,12 +80,12 @@ describe("wipe-data script", () => {
   it("deletes business data but keeps users, sessions and credentials", async () => {
     await seed();
     await run("--apply", "--confirm=test");
-    expect(await counts()).toEqual({ users: 1, sessions: 1, integrations: 1, clinics: 0, orders: 0, audit: 0, rules: 0, scheme: 0 });
+    expect(await counts()).toEqual({ users: 1, sessions: 1, integrations: 1, clinics: 0, orders: 0, audit: 0, rules: 0 });
   });
 
-  it("keeps commission rules and Scheme Rules versions with --keep-config", async () => {
+  it("keeps commission rules with --keep-config", async () => {
     await seed();
     await run("--apply", "--confirm=test", "--keep-config");
-    expect(await counts()).toMatchObject({ users: 1, clinics: 0, orders: 0, rules: 1, scheme: 1 });
+    expect(await counts()).toMatchObject({ users: 1, clinics: 0, orders: 0, rules: 1 });
   });
 });

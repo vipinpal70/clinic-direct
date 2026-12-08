@@ -11,7 +11,6 @@ import {
   type Email,
 } from "@/lib/email-templates";
 import { isStillDue, scheduleReminders } from "@/lib/reminders";
-import { currentSchemeRules } from "@/lib/scheme-rules";
 
 // The background worker's work, one tick at a time (scripts/worker.ts runs it
 // every minute). A tick queues due reminders, then sends due emails.
@@ -92,27 +91,10 @@ async function compose(n: Notification, now: Date): Promise<{ to: string; email:
         }),
       };
     }
-    case "vat_reminder": {
-      const rules = await currentSchemeRules();
-      return {
-        to: clinic.email,
-        email: vatReminderEmail(clinic, {
-          schemeRulesVersion: rules?.version ?? null,
-          schemeRulesUrl: rules?.documentUrl ?? null,
-        }),
-      };
-    }
-    case "scheme_rules_weekly": {
-      const rules = await currentSchemeRules();
-      if (!rules) return { skip: "No Scheme Rules published" };
-      return {
-        to: clinic.email,
-        email: schemeRulesReminderEmail(clinic, {
-          schemeRulesVersion: rules.version,
-          schemeRulesUrl: rules.documentUrl,
-        }),
-      };
-    }
+    case "vat_reminder":
+      return { to: clinic.email, email: vatReminderEmail(clinic) };
+    case "scheme_rules_weekly":
+      return { to: clinic.email, email: schemeRulesReminderEmail(clinic) };
     default:
       return { skip: `Unknown email type ${n.type}` };
   }

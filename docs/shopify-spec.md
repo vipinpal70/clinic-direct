@@ -24,7 +24,7 @@ change" (for bank details) or "missing" (for VAT).
 | `Clinic address:` | `Clinic address: 12 Harley St, London W1G 9PQ` | |
 | `VAT registered:` | `VAT registered: Yes` | `Yes` or `No`. Required on every save. |
 | `VAT number:` | `VAT number: GB123456789` | Required when VAT registered is `Yes`. Leave out when `No`. |
-| `Scheme Rules accepted:` | `Scheme Rules accepted: 2026-01` | The **version name exactly as published** on the app's Scheme Rules page. The one-line form `yes (checkbox ticked), version 1.1, 2026-12-08T09:04:15 UTC, IP 1.2.3.4` also works: the app reads the version after `version` and the time (no zone or `UTC` means UTC). A value starting with `no` counts as not accepted. The IP address isn't stored, and it's hidden in the webhook log. |
+| `Scheme Rules accepted:` | `Scheme Rules accepted: 1.1` | The version name the clinic accepted. The app records whatever version Shopify sends; nothing is published in the app. The one-line form `yes (checkbox ticked), version 1.1, 2026-12-08T09:04:15 UTC, IP 1.2.3.4` also works: the app reads the version after `version` and the time (no zone or `UTC` means UTC). A value starting with `no` counts as not accepted. The IP address isn't stored, and it's hidden in the webhook log. |
 | `Scheme Rules accepted at:` | `Scheme Rules accepted at: 2026-12-08T14:30:00Z` | ISO 8601 with a time zone. Write it only when the clinic ticks the box, and keep it unchanged afterwards. |
 | `Scheme Rules accepted by:` | `Scheme Rules accepted by: Jane Smith` | Optional. Hidden in the app's webhook log. |
 | `Account holder name:` | `Account holder name: Halcyon Clinics Ltd` | Bank details, used for self-billed invoices. |
@@ -32,7 +32,7 @@ change" (for bank details) or "missing" (for VAT).
 | `Sort code:` | `Sort code: 12-34-56` | 6 digits, with or without dashes. |
 
 Older notes with `Accepted terms of service: true` and no Scheme Rules lines
-count as acceptance of the **first** published version, at the registration date
+count as acceptance of version `1`, at the registration date
 (decision D10).
 
 ## VAT validation (decision D7: strict)
@@ -54,19 +54,18 @@ team to follow up.
 
 ## Changing VAT details (decision D13)
 
-A VAT change is applied only when the same save also accepts the **current**
-Scheme Rules version. Otherwise the app holds the change as pending and keeps
-using the old details. So the update form should ask the clinic to accept the
-current Scheme Rules whenever they change VAT details, writing both
-`Scheme Rules accepted:` and a new `Scheme Rules accepted at:`.
+A VAT change is applied only when the same save also records a **new** Scheme
+Rules acceptance (a new acceptance time, or a different version). Otherwise the
+app holds the change as pending and keeps using the old details. So the update
+form should ask the clinic to accept the Scheme Rules again whenever they change
+VAT details, writing a new acceptance time.
 
 ## Scheme Rules acceptance
 
-- Acceptance of the current version restarts the clinic's reminder clocks: the
-  11-month VAT reminder and the weekly reminder from 12 months.
-- Acceptance of an older version is recorded but restarts nothing.
-- A version name that hasn't been published in the app is flagged and ignored.
-  **Publish a version in the app before the store starts using its name.**
+- Every acceptance is kept in the clinic's history, with the version and time
+  Shopify sent.
+- The latest acceptance (by time) is the clinic's current one, and restarts its
+  reminder clocks: the 11-month VAT reminder and the weekly reminder from 12 months.
 - An acceptance time in the future is ignored (the time the webhook arrives is used).
 - The same acceptance sent twice is recorded once.
 
