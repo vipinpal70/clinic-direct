@@ -1,13 +1,16 @@
 // Bank details read from a Shopify customer note. Pure, no app imports.
 //
-// These are only a draft: they pre-fill the clinic's form (see
-// Clinic.shopifyBankDetails) and are never used as the clinic's bank details
-// until the clinic has checked and submitted them.
+// They are used directly for self-billed invoices (decided 2026-12-07). Holder,
+// account number and sort code make them complete; bank name, IBAN and BIC are
+// optional and only printed on invoices when present.
 
 export interface BankDetailsFields {
   accountHolderName: string;
   accountNumber: string;
   sortCode: string;
+  bankName?: string | null;
+  iban?: string | null;
+  bic?: string | null;
 }
 
 export const EMPTY_BANK_DETAILS: BankDetailsFields = {
@@ -34,6 +37,18 @@ function sortCode(value: string): string {
     : "";
 }
 
+/** "GB29 NWBK 6016 1331 9268 19" → "GB29NWBK60161331926819"; anything that isn't IBAN-shaped → "". */
+function iban(value: string): string {
+  const v = value.replace(/[\s-]/g, "").toUpperCase();
+  return /^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(v) ? v : "";
+}
+
+/** "nwbk gb 2l" → "NWBKGB2L"; anything that isn't 8 or 11 characters of BIC shape → "". */
+function bic(value: string): string {
+  const v = value.replace(/\s/g, "").toUpperCase();
+  return /^[A-Z]{4}[A-Z]{2}[A-Z0-9]{2}([A-Z0-9]{3})?$/.test(v) ? v : "";
+}
+
 /** Reads one note line into `details`. Returns true if the line was a bank field. */
 export function readBankLine(details: BankDetailsFields, key: string, value: string): boolean {
   switch (key) {
@@ -52,6 +67,22 @@ export function readBankLine(details: BankDetailsFields, key: string, value: str
     case "bank sort code":
       details.sortCode = sortCode(value);
       return true;
+    case "bank name":
+      details.bankName = value.slice(0, MAX_NAME);
+      return true;
+    case "iban":
+    case "bank iban":
+      details.iban = iban(value);
+      return true;
+    case "bic":
+    case "swift":
+    case "bic/swift":
+    case "swift/bic":
+    case "bic code":
+    case "swift code":
+    case "bic/swift code":
+      details.bic = bic(value);
+      return true;
     default:
       return false;
   }
@@ -67,6 +98,9 @@ export function mergeBankDetails(
     accountHolderName: next.accountHolderName || base.accountHolderName,
     accountNumber: next.accountNumber || base.accountNumber,
     sortCode: next.sortCode || base.sortCode,
+    bankName: next.bankName || base.bankName || undefined,
+    iban: next.iban || base.iban || undefined,
+    bic: next.bic || base.bic || undefined,
   };
 }
 

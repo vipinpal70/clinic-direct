@@ -136,6 +136,25 @@ export function vatReminderEmail(clinic: ClinicInfo, s: Settings = emailSettings
   return { subject: "Action Required – Please Confirm Your VAT Details", ...render(paragraphs, updateLink(s)) };
 }
 
+const gbp = (n: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(n);
+
+/** Covers the invoice PDF, which the sender attaches. The PDF is the invoice. */
+export function invoiceEmail(
+  clinic: ClinicInfo,
+  invoice: { number: string; period: string | null; vatInvoice: boolean; vat: number; total: number },
+): Email {
+  const paragraphs = [
+    `Dear ${clinic.name},`,
+    `Please find attached your self-billing invoice **${invoice.number}**${invoice.period ? ` for ${invoice.period}` : ""}.`,
+    invoice.vatInvoice
+      ? `Total: **${gbp(invoice.total)}** (including VAT of ${gbp(invoice.vat)}).`
+      : `Total: **${gbp(invoice.total)}**.`,
+    "If anything looks incorrect, please reply to this email.",
+    WELCOME_SIGN_OFF,
+  ];
+  return { subject: `Self-billing invoice ${invoice.number} from Clinic Direct`, ...render(paragraphs) };
+}
+
 export function schemeRulesReminderEmail(clinic: ClinicInfo, s: Settings = emailSettings()): Email {
   const paragraphs = [
     `Dear ${clinic.name},`,

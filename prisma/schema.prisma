@@ -75,6 +75,10 @@ type BankDetails {
   accountHolderName String @default("")
   accountNumber     String @default("")
   sortCode          String @default("")
+  // Optional note lines, shown on invoices when present.
+  bankName          String?
+  iban              String?
+  bic               String?
 }
 
 // ─── Models ───────────────────────────────────────────────────
@@ -87,6 +91,7 @@ model Clinic {
   tag             ClinicTag       @default(clinic) // clinic vs individual client/patient
   shopifyCustomerId String?       // stable Shopify identity — the primary match key on ingest
   businessName    String?         // from the Shopify note
+  companyNumber   String?         // company registration number, from the Shopify note (optional)
   email           String
   phone           String?
   status          ClinicStatus    @default(new)
@@ -286,6 +291,12 @@ model Invoice {
   status          InvoiceStatus @default(draft)
   periodStart     DateTime?
   periodEnd       DateTime?
+  // Frozen when the invoice is created, so it always prints the same
+  // (lib/invoice-document.ts). Unset on invoices made before this.
+  vatInvoice      Boolean?      // true = VAT template, false = non-VAT template
+  lines           Json?         // InvoiceLine[]
+  supplier        Json?         // InvoiceSupplier: the clinic's details
+  payTo           Json?         // InvoicePayTo: the clinic's bank details
   pushedAt        DateTime?     // When pushed to Orderwise
   paidAt          DateTime?
   notes           String?

@@ -21,7 +21,8 @@ change" (for bank details) or "missing" (for VAT).
 |---|---|---|
 | `Clinic code:` | `Clinic code: HAL1` | Required. Orders are linked to the clinic by this code. |
 | `Legal business name:` | `Legal business name: Halcyon Clinics Ltd` | Also `Business name:`, `Registered business name:`. |
-| `Clinic address:` | `Clinic address: 12 Harley St, London W1G 9PQ` | |
+| `Clinic address:` | `Clinic address: 12 Harley St, London W1G 9PQ` | Printed on invoices one line per comma-separated part. |
+| `Company registration number:` | `Company registration number: 01234567` | Optional. Printed on VAT invoices when present. Also `Company number:`. |
 | `VAT registered:` | `VAT registered: Yes` | `Yes` or `No`. Required on every save. |
 | `VAT number:` | `VAT number: GB123456789` | Required when VAT registered is `Yes`. Leave out when `No`. |
 | `Scheme Rules accepted:` | `Scheme Rules accepted: 1.1` | The version name the clinic accepted. The app records whatever version Shopify sends; nothing is published in the app. The one-line form `yes (checkbox ticked), version 1.1, 2026-12-08T09:04:15 UTC, IP 1.2.3.4` also works: the app reads the version after `version` and the time (no zone or `UTC` means UTC). A value starting with `no` counts as not accepted. The IP address isn't stored, and it's hidden in the webhook log. |
@@ -30,6 +31,9 @@ change" (for bank details) or "missing" (for VAT).
 | `Account holder name:` | `Account holder name: Halcyon Clinics Ltd` | Bank details, used for self-billed invoices. |
 | `Account number:` | `Account number: 12345678` | 6–10 digits. |
 | `Sort code:` | `Sort code: 12-34-56` | 6 digits, with or without dashes. |
+| `Bank name:` | `Bank name: Example Bank` | Optional. Printed on invoices when present. |
+| `IBAN:` | `IBAN: GB29 NWBK 6016 1331 9268 19` | Optional. Spaces are removed; a value that isn't IBAN-shaped is ignored. |
+| `BIC/SWIFT:` | `BIC/SWIFT: NWBKGB2L` | Optional. Also `BIC:`, `SWIFT:`. 8 or 11 characters. |
 
 Older notes with `Accepted terms of service: true` and no Scheme Rules lines
 count as acceptance of version `1`, at the registration date
@@ -73,8 +77,10 @@ VAT details, writing a new acceptance time.
 
 Used directly, with no confirmation step (decided 2026-12-07). Each field is
 updated separately: a missing or invalid line never wipes a stored value. The
-clinic is flagged when its details are incomplete. Bank details never appear in
-the app's logs except masked (for example `account ••••5678`).
+clinic is flagged when its details are incomplete (holder, account number and
+sort code; bank name, IBAN and BIC are optional). Bank details never appear in
+the app's logs except masked (for example `account ••••5678`). Each invoice keeps
+a copy of the bank details it was raised with.
 
 ## Emails the clinic receives
 

@@ -52,13 +52,14 @@ that month:
 3. Each order's base is its total after refunds (`currentTotal`, else `total`),
    including VAT and shipping (D8/D9). `gross` = sum of the bases.
 4. `commission` = sum of each order's `round(base × rate) / 100`, and `vat` = 20%
-   of it. The record's `rate` is the month's single rate, or the blended rate
-   (`commission ÷ gross`) when the month spans a rate change.
+   of it **for a VAT-registered clinic, otherwise £0**. The record's `rate` is
+   the month's single rate, or the blended rate (`commission ÷ gross`) when the
+   month spans a rate change.
 
    Example: 10% from 1 June, 15% from 15 June 12:00 UTC. Orders: £100 on 10 June
    (→ £10), £200 on 20 June (→ £30), £100 on 21 June refunded down to £40
    (→ £6), £500 cancelled (→ £0). June: gross £340, commission £46, rate 13.53%,
-   VAT £9.20. (`tests/commission-run.test.ts`)
+   VAT £9.20 (£0 if not VAT registered). (`tests/commission-run.test.ts`)
 5. Save the result:
    - **Unpaid (`payable`) with no invoice:** corrected up or down, including to £0.
    - **Approved, paid or invoiced:** locked. If it no longer matches the orders, it
@@ -92,7 +93,9 @@ This is the core "create invoices" step. Triggered from the Invoices page UI
 
 **Logic:**
 
-1. Compute the period window (`periodStart` = 1st of month, `periodEnd` = 1st of next month).
+1. Compute the period window: the **UK** calendar month (`periodRange` in
+   `lib/commission-run.ts`), the same window the commission run uses to find
+   an existing invoice. In BST, `periodStart` is 23:00 UTC the day before.
 2. Find all commissions that are:
    - in the given `period`,
    - `status: "approved"`,
@@ -104,19 +107,43 @@ This is the core "create invoices" step. Triggered from the Invoices page UI
 4. **Idempotency guard:** load clinics that already have an invoice for this
    `periodStart`, and **skip** them, so re-running the generator can't produce a
    duplicate invoice for the same clinic + period.
-5. For each remaining clinic:
-   - `commission` total = sum of that clinic's commission amounts.
-   - `vat` total = sum of their VAT amounts.
-   - `total` = `commission + vat`.
-   - Create the `Invoice` with `status: "issued"`, the period window, and a
-     freshly allocated invoice **number** (see below).
+5. For each remaining clinic (`lib/invoice-document.ts`):
+   - **Template:** VAT registered with a valid VAT number → **VAT invoice**;
+     not registered, or no VAT details → **non-VAT invoice** (VAT £0). VAT
+     registered **without** a valid number → not invoiced, and reported back
+     as `blocked` with the reason, until Shopify sends a valid number.
+   - **Lines:** one per product, `<Product> Commission`, Qty 1. The approved
+     commission total is shared across products by what each earned (each
+     order's commission split by its line items' value after refunds and
+     discounts), and the pennies are shared so the lines add up exactly to the
+     approved total. Orders without line items go on one `Commission` line.
+   - **VAT** is 20% per line, rounded per line (£5.00 → £6.00, £7.00 → £8.40).
+     `commission` = sum of line nets, `vat` = sum of line VAT, `total` = both.
+   - **Frozen details:** `vatInvoice`, `lines`, `supplier` (registered business
+     name, address, email, phone, VAT number, company number) and `payTo` (bank
+     details) are saved on the invoice, so it prints the same every time.
+   - Create the `Invoice` with `status: "issued"` and a freshly allocated
+     invoice **number** (see below).
    - Update all those commission records to point at the new invoice
      (`invoiceId = invoice.id`) — this marks them as consumed so they won't be
      re-invoiced.
 6. Write an audit log entry (`invoice.generated`) recording how many were
-   created and how many were skipped.
+   created, skipped and not invoiced.
 
-**Response:** `201` with the created invoices (and a `skipped` count if any).
+**Response:** `201` with the created invoices (and a `skipped` count and a
+`blocked` list if any).
+
+### The PDF and the email
+
+`lib/invoice-pdf.ts` lays out the client's two templates (`VAT INVOICE
+Template.docx`, `NON VAT INVOICE Template.docx`): the clinic as supplier, invoice
+number, date and period, **Bill to** Clarity pharma (with its VAT number
+GB792451706), the line table, totals (Net total, VAT total and Total on a VAT
+invoice), the bank details and the template's note about VAT. Rows with no
+value (no phone, company number, bank name, IBAN or BIC) are left out. The
+download (`GET /api/invoices/[id]/pdf`) and the email (`POST
+/api/invoices/[id]/send`) use the same PDF; the email is a short covering note
+(`invoiceEmail` in `lib/email-templates.ts`).
 
 ### Invoice numbering — `nextInvoiceNumber()`
 
@@ -173,7 +200,7 @@ audited as `invoice.status.updated`.
 |--------------------------------------|------------------------------------------------------------------------------|
 | `GET /api/invoices`                  | List invoices; optional `?status=` and `?clinicId=` filters. Newest first.   |
 | `GET /api/invoices/[id]`             | Fetch one invoice (with clinic name/code). Used as the per-row JSON download. |
-| `GET /api/invoices/export`           | Streams all invoices as a **CSV** download (`number,date,clinic,commission,vat,total,status`). |
+| `GET /api/invoices/export`           | Streams all invoices as a **CSV** download (`number,date,clinic,type,commission,vat,total,status`; `type` is VAT or Non-VAT). |
 | `/(admin)/invoices` page             | The admin UI — stat cards, invoices table, Generate / Push / Export actions.  |
 
 **All endpoints require an authenticated session** (`requireSession()`).
@@ -198,12 +225,16 @@ model Invoice {
   number      String        @unique          // "SBI-2026-1000"
   clinicId    String?       @db.ObjectId
   clinic      Clinic?       @relation(...)    // onDelete: SetNull
-  commission  Float                           // sum of clinic's commission amounts
-  vat         Float                           // sum of VAT amounts
+  commission  Float                           // sum of line nets (= approved commission)
+  vat         Float                           // sum of line VAT; 0 on a non-VAT invoice
   total       Float                           // commission + vat
   status      InvoiceStatus @default(draft)
-  periodStart DateTime?                        // 1st of billing month
-  periodEnd   DateTime?                        // 1st of next month
+  periodStart DateTime?                        // start of the UK billing month
+  periodEnd   DateTime?                        // start of the next UK month
+  vatInvoice  Boolean?                         // VAT or non-VAT template (frozen)
+  lines       Json?                            // InvoiceLine[] (frozen)
+  supplier    Json?                            // the clinic's details (frozen)
+  payTo       Json?                            // the clinic's bank details (frozen)
   pushedAt    DateTime?                        // set when pushed to Orderwise
   paidAt      DateTime?                        // set when marked paid
   notes       String?
@@ -248,4 +279,7 @@ Every state-changing step is recorded in the **audit log**
 | Generate / Push buttons     | `app/(admin)/invoices/invoice-actions.tsx`    |
 | Commission run + approval   | `app/api/commissions/route.ts`, `[id]/route.ts` |
 | Rate resolution / calc      | `lib/commission.ts`                           |
+| Template, lines, VAT, frozen details | `lib/invoice-document.ts`            |
+| Invoice PDF                 | `lib/invoice-pdf.ts`                          |
+| Invoice email               | `lib/mailer.ts`, `lib/email-templates.ts`     |
 | Schema (Invoice/Commission) | `prisma/schema.prisma`                        |

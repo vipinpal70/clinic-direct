@@ -14,8 +14,8 @@ function makeOrder(clinicId: string, at: string, data: Record<string, unknown> =
   });
 }
 
-async function juneClinic() {
-  const c = await makeClinic({ status: "active" });
+async function juneClinic(data: Record<string, unknown> = { vatRegistered: true, vatNumber: "GB123456789" }) {
+  const c = await makeClinic({ status: "active", ...data });
   await makeRate(c.id, 10, T("2026-06-01T00:00:00Z"));
   await makeRate(c.id, 15, T("2026-06-15T12:00:00Z"));
   await makeOrder(c.id, "2026-05-20T10:00:00Z", { total: 999 }); // May: other month
@@ -36,6 +36,13 @@ describe("monthly commission run", () => {
     const record = await db.commission.findFirst({ where: { clinicId: c.id, period: "2026-06" } });
     expect(record).toMatchObject({ gross: 340, commission: 46, vat: 9.2 });
     expect(record?.rate).toBeCloseTo(13.53, 2); // blended: 46 / 340
+  });
+
+  it("charges no VAT for a clinic that isn't VAT registered", async () => {
+    const c = await juneClinic({ vatRegistered: false });
+    await runCommission({ period: "2026-06", apply: true, user: USER });
+    const record = await db.commission.findFirst({ where: { clinicId: c.id, period: "2026-06" } });
+    expect(record).toMatchObject({ commission: 46, vat: 0 });
   });
 
   it("counts an order processed just after midnight UK time in the new month", async () => {

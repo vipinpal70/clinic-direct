@@ -107,6 +107,7 @@ export interface CustomerRecord {
   joined: Date;
   address: string | null;
   businessName: string | null;
+  companyNumber: string | null;
   /** Raw VAT lines from the note; checked in lib/clinic-profile.ts. */
   vatRegisteredRaw: string | null;
   vatNumberRaw: string | null;
@@ -184,6 +185,8 @@ export interface ParsedNote {
   clinicCode: string | null;
   address: string | null;
   businessName: string | null;
+  /** "Company registration number: 01234567" (optional). */
+  companyNumber: string | null;
   vatNumber: string | null;
   /** "VAT registered: Yes / No" (raw). */
   vatRegistered: string | null;
@@ -245,6 +248,7 @@ export function parseCustomerNote(note?: string | null): ParsedNote {
     clinicCode: null,
     address: null,
     businessName: null,
+    companyNumber: null,
     vatNumber: null,
     vatRegistered: null,
     schemeRulesVersion: null,
@@ -274,6 +278,13 @@ export function parseCustomerNote(note?: string | null): ParsedNote {
       case "registered business name":
       case "business name":
         result.businessName = value;
+        break;
+      case "company registration number":
+      case "company reg number":
+      case "company reg no":
+      case "company number":
+      case "companies house number":
+        result.companyNumber = value.slice(0, 20);
         break;
       case "vat number":
         result.vatNumber = value;
@@ -417,6 +428,7 @@ export function transformCustomer(customer: ShopifyCustomer): CustomerRecord {
     joined,
     address,
     businessName: parsed.businessName,
+    companyNumber: parsed.companyNumber,
     vatRegisteredRaw: parsed.vatRegistered,
     vatNumberRaw: parsed.vatNumber,
     schemeRulesVersion: parsed.schemeRulesVersion,

@@ -116,6 +116,12 @@ const SAFE_NOTE_KEYS = new Set([
   "scheme rules version",
   "scheme rules accepted at",
   // "scheme rules accepted by" is a person's name: stays redacted.
+  // Company numbers are public (Companies House). Bank lines stay redacted.
+  "company registration number",
+  "company reg number",
+  "company reg no",
+  "company number",
+  "companies house number",
 ]);
 
 /** IP addresses (e.g. in "Scheme Rules accepted: yes, ..., IP 1.2.3.4") are personal data. */

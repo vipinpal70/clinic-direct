@@ -166,6 +166,7 @@ export default async function ClinicProfilePage({ params }: Props) {
                   {clinic.phone && <Field icon={<Phone className="h-4 w-4" />} label="Phone" value={clinic.phone} />}
                   {clinic.address && <Field icon={<MapPin className="h-4 w-4" />} label="Address" value={clinic.address} />}
                   {clinic.businessName && <Field label="Registered business name" value={clinic.businessName} />}
+                  {clinic.companyNumber && <Field label="Company registration number" value={clinic.companyNumber} />}
                   {clinic.website && <Field icon={<Globe className="h-4 w-4" />} label="Website" value={clinic.website} link />}
                   <Field icon={<Calendar className="h-4 w-4" />} label="Registered" value={dateFmt(clinic.joined)} />
                 </div>
@@ -179,6 +180,9 @@ export default async function ClinicProfilePage({ params }: Props) {
                   <Field label="Account holder" value={bank?.accountHolderName || "—"} />
                   <Field label="Account number" value={bank?.accountNumber || "—"} />
                   <Field label="Sort code" value={bank?.sortCode || "—"} />
+                  <Field label="Bank name" value={bank?.bankName || "—"} />
+                  <Field label="IBAN" value={bank?.iban || "—"} />
+                  <Field label="BIC/SWIFT" value={bank?.bic || "—"} />
                 </div>
                 {clinic.bankIssue && <p className="px-5 pb-5 text-xs text-warning-foreground">{clinic.bankIssue}.</p>}
               </SectionCard>

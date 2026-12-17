@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { displayClinicCode } from "@/lib/utils";
 import { requireSession, handleApiError, ApiError } from "@/lib/api-utils";
+import { INVOICE_CLINIC_SELECT, toInvoiceDocument } from "@/lib/invoice-document";
 import { sendInvoiceEmail } from "@/lib/mailer";
 import { logAudit, ipFromRequest } from "@/lib/audit";
 
@@ -22,7 +22,7 @@ export async function POST(req: NextRequest, { params }: Params) {
 
     const invoice = await prisma.invoice.findUnique({
       where: { id },
-      include: { clinic: { select: { name: true, code: true, clinicCode: true, email: true } } },
+      include: { clinic: { select: INVOICE_CLINIC_SELECT } },
     });
     if (!invoice) throw new ApiError(404, "Invoice not found");
     if (!invoice.clinic) {
@@ -38,19 +38,7 @@ export async function POST(req: NextRequest, { params }: Params) {
     }
 
     try {
-      await sendInvoiceEmail(
-        { name: invoice.clinic.name, code: displayClinicCode(invoice.clinic) ?? invoice.clinic.code, email },
-        {
-          number: invoice.number,
-          commission: invoice.commission,
-          vat: invoice.vat,
-          total: invoice.total,
-          status: invoice.status,
-          periodStart: invoice.periodStart,
-          periodEnd: invoice.periodEnd,
-          createdAt: invoice.createdAt,
-        },
-      );
+      await sendInvoiceEmail(email, toInvoiceDocument(invoice));
     } catch (mailError) {
       console.error("Invoice email delivery failed:", mailError);
       throw new ApiError(502, "Failed to send invoice email. Please try again.");

@@ -56,6 +56,9 @@ export function maskBank(b: BankDetailsFields | null | undefined): string {
     b.accountHolderName ? "holder set" : "no holder",
     b.accountNumber ? `account ••••${last(b.accountNumber, 4)}` : "no account",
     b.sortCode ? `sort ••-••-${last(b.sortCode, 2)}` : "no sort code",
+    ...(b.bankName ? ["bank name set"] : []),
+    ...(b.iban ? [`IBAN ••••${last(b.iban, 4)}`] : []),
+    ...(b.bic ? ["BIC set"] : []),
   ].join(", ");
 }
 

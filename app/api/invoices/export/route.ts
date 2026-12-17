@@ -15,11 +15,12 @@ export async function GET() {
       orderBy: { createdAt: "desc" },
     });
 
-    const header = ["number", "date", "clinic", "commission", "vat", "total", "status"];
+    const header = ["number", "date", "clinic", "type", "commission", "vat", "total", "status"];
     const rows = invoices.map((inv) => [
       inv.number,
       inv.createdAt.toISOString().slice(0, 10),
       inv.clinic?.name ?? "",
+      (inv.vatInvoice ?? inv.vat > 0) ? "VAT" : "Non-VAT",
       inv.commission,
       inv.vat,
       inv.total,

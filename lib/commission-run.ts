@@ -1,8 +1,10 @@
 import { Prisma, type Commission } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { commissionBase, computeCommission, orderTime, rateAt } from "@/lib/commission";
+import { addOrderCommission } from "@/lib/invoice-document";
 import { ukMonthRange } from "@/lib/uk-time";
 import { displayClinicCode } from "@/lib/utils";
+import { VAT_RATE } from "@/lib/vat";
 
 // Recalculates one month's commission.
 //
@@ -18,12 +20,13 @@ import { displayClinicCode } from "@/lib/utils";
 //   on its total after refunds.
 // - New records are only created for active clinics. Clinics that aren't active
 //   any more still get their existing unpaid records corrected.
+// - VAT is 20% of the commission for VAT-registered clinics, otherwise £0. The
+//   invoice works out its own VAT per line (lib/invoice-document.ts).
 // Every change is written to the audit log together with the change itself.
 
 export const PERIOD = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 const MAX_ATTEMPTS = 3;
-const VAT_RATE = 0.2;
 
 export interface CommissionChange {
   clinic: string;
@@ -76,6 +79,7 @@ const CLINIC_SELECT = {
   code: true,
   clinicCode: true,
   status: true,
+  vatRegistered: true,
 } as const;
 
 type RunClinic = Prisma.ClinicGetPayload<{ select: typeof CLINIC_SELECT }>;
@@ -92,9 +96,10 @@ export function periodRange(period: string): { start: Date; end: Date } {
 /**
  * What the clinic's orders for the month add up to. Each order uses the rate in
  * force at its own time, so a month can span a rate change. Orders with no rate
- * in force (before the clinic's first rate) earn nothing.
+ * in force (before the clinic's first rate) earn nothing. `byProduct` is what
+ * each product earned, for the invoice lines.
  */
-async function calculate(db: Db, clinic: RunClinic, start: Date, end: Date) {
+async function calculate(db: Db, clinic: Pick<RunClinic, "id" | "vatRegistered">, start: Date, end: Date) {
   const inMonth = { gte: start, lt: end };
   const orders = await db.order.findMany({
     where: {
@@ -109,20 +114,30 @@ async function calculate(db: Db, clinic: RunClinic, start: Date, end: Date) {
         },
       ],
     },
-    select: { status: true, total: true, currentTotal: true, processedAt: true, shopifyCreatedAt: true },
+    select: {
+      status: true,
+      total: true,
+      currentTotal: true,
+      processedAt: true,
+      shopifyCreatedAt: true,
+      lineItems: true,
+    },
   });
 
   let gross = 0;
   let commission = 0;
   let orderCount = 0;
   const rates = new Set<number>();
+  const byProduct = new Map<string, number>();
   for (const order of orders) {
     if (order.status === "cancelled") continue;
     const rate = await rateAt(clinic.id, orderTime(order), db);
     if (!rate) continue;
     const base = commissionBase(order);
+    const earned = computeCommission(base, rate.rate);
     gross += base;
-    commission += computeCommission(base, rate.rate);
+    commission += earned;
+    addOrderCommission(byProduct, order.lineItems, earned);
     rates.add(rate.rate);
     orderCount++;
   }
@@ -137,10 +152,18 @@ async function calculate(db: Db, clinic: RunClinic, start: Date, end: Date) {
         ? round2((commission / gross) * 100)
         : ((await rateAt(clinic.id, new Date(end.getTime() - 1), db))?.rate ?? 0);
 
-  return {
-    orderCount,
-    amounts: { gross, rate, commission, vat: round2(commission * VAT_RATE) },
-  };
+  const vat = clinic.vatRegistered === true ? round2(commission * VAT_RATE) : 0;
+  return { orderCount, byProduct, amounts: { gross, rate, commission, vat } };
+}
+
+/** What each product earned for a clinic in the month (not rounded), for invoice lines. */
+export async function productBreakdown(
+  db: Db,
+  clinic: Pick<RunClinic, "id" | "vatRegistered">,
+  period: string,
+): Promise<Map<string, number>> {
+  const { start, end } = periodRange(period);
+  return (await calculate(db, clinic, start, end)).byProduct;
 }
 
 async function processClinic(

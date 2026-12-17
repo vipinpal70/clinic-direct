@@ -30,10 +30,15 @@ export function GenerateInvoicesButton({ periods }: { periods: PeriodOption[] })
     });
     setLoading(false);
 
+    const body = await res.json().catch(() => null);
     if (!res.ok) {
-      const body = await res.json().catch(() => null);
       setMessage(body?.error ?? "Nothing to generate");
       return;
+    }
+    // Clinics left out, e.g. VAT registered without a valid VAT number.
+    const blocked: { clinic: string; reason: string }[] = body?.blocked ?? [];
+    if (blocked.length > 0) {
+      setMessage(`Not invoiced: ${blocked.map((b) => `${b.clinic} (${b.reason})`).join("; ")}`);
     }
     router.refresh();
   }

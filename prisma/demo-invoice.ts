@@ -16,6 +16,15 @@
  * are idempotent (orders upsert, no duplicates).
  */
 import { PrismaClient, Prisma } from "@prisma/client";
+import {
+  invoiceLines,
+  invoiceTotals,
+  invoiceVat,
+  payToOf,
+  supplierOf,
+} from "../lib/invoice-document";
+import { ukMonthRange } from "../lib/uk-time";
+import { VAT_RATE } from "../lib/vat";
 
 const prisma = new PrismaClient();
 
@@ -37,8 +46,7 @@ if (!/^\d{4}-\d{2}$/.test(period)) {
 }
 
 const [year, month] = period.split("-").map(Number);
-const periodStart = new Date(year, month - 1, 1);
-const periodEnd = new Date(year, month, 1);
+const { start: periodStart, end: periodEnd } = ukMonthRange(period);
 const gbp = (n: number) => `£${n.toFixed(2)}`;
 
 // ── Demo order fixtures (mid-month so they land in the period window) ──────────
@@ -174,7 +182,7 @@ async function run() {
         items: o.items,
         customerName: "Demo Patient",
         customerEmail: "demo.patient@example.com",
-        lineItems: [{ title: o.product, quantity: o.items }],
+        lineItems: [{ title: o.product, quantity: o.items, price: (o.total / o.items).toFixed(2), discount: 0 }],
         refundAmount: o.status === "refunded" ? o.total : undefined,
         shopifyCreatedAt: midMonth,
       },
@@ -197,7 +205,8 @@ async function run() {
   });
   const gross = orders.reduce((s, o) => s + o.total, 0);
   const commission = computeCommission(gross, rate);
-  const vat = Math.round(commission * 0.2 * 100) / 100;
+  // lib/commission-run.ts: VAT only for VAT-registered clinics.
+  const vat = clinic.vatRegistered === true ? Math.round(commission * VAT_RATE * 100) / 100 : 0;
   console.log(
     `   ${orders.length} eligible orders · gross ${gbp(gross)} · commission ${gbp(
       commission,
@@ -259,16 +268,35 @@ async function run() {
         console.log(`   ⚠︎ clinic already invoiced for ${period} — skipped (idempotent).`);
       continue;
     }
+    const owner = await prisma.clinic.findUnique({ where: { id: clinicId } });
+    if (!owner) continue;
+    const vatCheck = invoiceVat(owner);
+    if (vatCheck.kind === "blocked") {
+      console.log(`   ⚠︎ ${owner.name}: ${vatCheck.reason} — not invoiced.`);
+      continue;
+    }
+    const vatNumber = vatCheck.kind === "vat" ? vatCheck.number : null;
+    // The demo orders each have one product: weight the lines by order total.
+    const byProduct = new Map<string, number>();
+    for (const o of DEMO_ORDERS) {
+      if (o.status !== "cancelled") byProduct.set(o.product, (byProduct.get(o.product) ?? 0) + o.total);
+    }
     const commissionTotal = records.reduce((s, r) => s + r.commission, 0);
-    const vatTotal = records.reduce((s, r) => s + r.vat, 0);
+    const lines = invoiceLines(commissionTotal, byProduct, vatNumber ? VAT_RATE : null);
+    const totals = invoiceTotals(lines);
+    const payTo = payToOf(owner.bankDetails);
     const created = await createInvoice({
       clinicId,
-      commission: commissionTotal,
-      vat: vatTotal,
-      total: commissionTotal + vatTotal,
+      commission: totals.net,
+      vat: totals.vat,
+      total: totals.total,
       status: "issued",
       periodStart,
       periodEnd,
+      vatInvoice: vatNumber !== null,
+      lines: lines as unknown as Prisma.InputJsonValue,
+      supplier: supplierOf(owner, vatNumber) as unknown as Prisma.InputJsonValue,
+      ...(payTo ? { payTo: payTo as unknown as Prisma.InputJsonValue } : {}),
     });
     await prisma.commission.updateMany({
       where: { id: { in: records.map((r) => r.id) } },
@@ -297,7 +325,8 @@ async function run() {
   console.log(`Clinic         : ${clinic.name}`);
   console.log(`Status         : ${invoice.status}`);
   console.log(`Commission     : ${gbp(invoice.commission)}`);
-  console.log(`VAT (20%)      : ${gbp(invoice.vat)}`);
+  console.log(`Type           : ${invoice.vatInvoice ? "VAT invoice" : "Non-VAT invoice"}`);
+  console.log(`VAT            : ${gbp(invoice.vat)}`);
   console.log(`Total          : ${gbp(invoice.total)}`);
   console.log(`Period         : ${invoice.periodStart?.toISOString().slice(0, 10)} → ${invoice.periodEnd
     ?.toISOString()
@@ -309,7 +338,12 @@ async function run() {
   const checks: [string, boolean][] = [
     ["total == commission + VAT", Math.abs(invoice.total - (invoice.commission + invoice.vat)) < 0.005],
     ["invoice.commission matches computed", Math.abs(invoice.commission - commission) < 0.005],
-    ["VAT is 20% of commission", Math.abs(invoice.vat - Math.round(commission * 0.2 * 100) / 100) < 0.005],
+    [
+      "VAT is 20% of commission on a VAT invoice, else £0",
+      invoice.vatInvoice
+        ? Math.abs(invoice.vat - commission * VAT_RATE) < 0.01 * Math.max(1, (invoice.lines as unknown[]).length)
+        : invoice.vat === 0,
+    ],
     ["cancelled order excluded (gross = 1800, not 2799)", gross === 1800],
     ["commission linked to invoice", linked.length >= 1],
   ];

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { displayClinicCode } from "@/lib/utils";
 import { requireSession, handleApiError, ApiError } from "@/lib/api-utils";
+import { INVOICE_CLINIC_SELECT, toInvoiceDocument } from "@/lib/invoice-document";
 import { generateInvoicePdf } from "@/lib/invoice-pdf";
 
 export const runtime = "nodejs";
@@ -18,23 +18,11 @@ export async function GET(_req: NextRequest, { params }: Params) {
 
     const invoice = await prisma.invoice.findUnique({
       where: { id },
-      include: { clinic: { select: { name: true, code: true, clinicCode: true } } },
+      include: { clinic: { select: INVOICE_CLINIC_SELECT } },
     });
     if (!invoice) throw new ApiError(404, "Invoice not found");
 
-    const pdf = await generateInvoicePdf(
-      { name: invoice.clinic?.name ?? "—", code: displayClinicCode(invoice.clinic) ?? "—" },
-      {
-        number: invoice.number,
-        commission: invoice.commission,
-        vat: invoice.vat,
-        total: invoice.total,
-        status: invoice.status,
-        periodStart: invoice.periodStart,
-        periodEnd: invoice.periodEnd,
-        createdAt: invoice.createdAt,
-      },
-    );
+    const pdf = await generateInvoicePdf(toInvoiceDocument(invoice));
 
     return new NextResponse(new Uint8Array(pdf), {
       headers: {

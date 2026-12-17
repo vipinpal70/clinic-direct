@@ -4,7 +4,10 @@
 // digits, with no spaces or other characters. This also rejects some real UK
 // numbers (12-digit branch numbers, GBGD/GBHA, XI), and that was accepted.
 
-export type VatProblem = "missing" | "spaces" | "prefix" | "characters" | "length";
+/** UK standard rate, charged on commission to VAT-registered clinics. */
+export const VAT_RATE = 0.2;
+
+export type VatProblem ="missing" | "spaces" | "prefix" | "characters" | "length";
 
 export type VatCheck =
   | { ok: true; number: string }

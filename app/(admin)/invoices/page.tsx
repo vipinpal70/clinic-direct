@@ -115,6 +115,9 @@ export default async function InvoicesPage() {
                   <tr key={inv.id} className="hover:bg-muted/40 transition-colors">
                     <td className="px-5 py-3 font-mono text-xs font-medium">
                       {inv.number}
+                      <span className="ml-2 font-sans text-[11px] font-normal text-muted-foreground">
+                        {(inv.vatInvoice ?? inv.vat > 0) ? "VAT" : "Non-VAT"}
+                      </span>
                     </td>
                     <td className="py-3 text-sm">{dateFmt(inv.createdAt)}</td>
                     <td className="py-3">{inv.clinic?.name ?? "—"}</td>

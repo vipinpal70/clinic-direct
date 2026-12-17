@@ -4,10 +4,23 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { requireSession, handleApiError, ApiError } from "@/lib/api-utils";
 import { logAudit, ipFromRequest } from "@/lib/audit";
+import { PERIOD, periodRange, productBreakdown } from "@/lib/commission-run";
+import {
+  INVOICE_CLINIC_SELECT,
+  invoiceLines,
+  invoiceTotals,
+  invoiceVat,
+  payToOf,
+  supplierOf,
+} from "@/lib/invoice-document";
+import { displayClinicCode } from "@/lib/utils";
+import { VAT_RATE } from "@/lib/vat";
 
 const generateSchema = z.object({
-  period: z.string().regex(/^\d{4}-\d{2}$/),
+  period: z.string().regex(PERIOD),
 });
+
+const json = (value: unknown) => value as Prisma.InputJsonValue;
 
 async function nextInvoiceNumber() {
   const year = new Date().getFullYear();
@@ -69,15 +82,17 @@ export async function GET(req: NextRequest) {
 
 /**
  * Generates one self-billed invoice per clinic from that clinic's approved,
- * not-yet-invoiced commission records for the given period.
+ * not-yet-invoiced commission records for the given period. VAT-registered
+ * clinics get the VAT template, others the non-VAT one; a clinic marked VAT
+ * registered without a valid VAT number is left out and reported. The
+ * clinic's details are frozen on the invoice (lib/invoice-document.ts).
  */
 export async function POST(req: NextRequest) {
   try {
     const session = await requireSession();
     const { period } = generateSchema.parse(await req.json());
-    const [year, month] = period.split("-").map(Number);
-    const periodStart = new Date(year, month - 1, 1);
-    const periodEnd = new Date(year, month, 1);
+    // The UK month, exactly as the commission run looks invoices up.
+    const { start: periodStart, end: periodEnd } = periodRange(period);
 
     const commissions = await prisma.commission.findMany({
       // "Not yet invoiced" must match both an explicit null and an unset field —
@@ -112,25 +127,56 @@ export async function POST(req: NextRequest) {
       ).map((i) => i.clinicId),
     );
 
+    const clinics = new Map(
+      (
+        await prisma.clinic.findMany({
+          where: { id: { in: [...byClinic.keys()] } },
+          select: INVOICE_CLINIC_SELECT,
+        })
+      ).map((c) => [c.id, c]),
+    );
+
     const created = [];
     const skipped: string[] = [];
+    const blocked: { clinic: string; reason: string }[] = [];
     for (const [clinicId, records] of byClinic) {
       if (alreadyInvoiced.has(clinicId)) {
         skipped.push(clinicId);
         continue;
       }
+      const clinic = clinics.get(clinicId);
+      if (!clinic) {
+        blocked.push({ clinic: clinicId, reason: "Clinic not found" });
+        continue;
+      }
+      const vat = invoiceVat(clinic);
+      if (vat.kind === "blocked") {
+        blocked.push({ clinic: `${displayClinicCode(clinic)} · ${clinic.name}`, reason: vat.reason });
+        continue;
+      }
+      const vatNumber = vat.kind === "vat" ? vat.number : null;
 
       const commissionTotal = records.reduce((s, r) => s + r.commission, 0);
-      const vatTotal = records.reduce((s, r) => s + r.vat, 0);
+      const lines = invoiceLines(
+        commissionTotal,
+        await productBreakdown(prisma, clinic, period),
+        vatNumber ? VAT_RATE : null,
+      );
+      const totals = invoiceTotals(lines);
+      const payTo = payToOf(clinic.bankDetails);
 
       const invoice = await createInvoice({
         clinicId,
-        commission: commissionTotal,
-        vat: vatTotal,
-        total: commissionTotal + vatTotal,
+        commission: totals.net,
+        vat: totals.vat,
+        total: totals.total,
         status: "issued",
         periodStart,
         periodEnd,
+        vatInvoice: vatNumber !== null,
+        lines: json(lines),
+        supplier: json(supplierOf(clinic, vatNumber)),
+        ...(payTo ? { payTo: json(payTo) } : {}),
       });
 
       await prisma.commission.updateMany({
@@ -146,12 +192,21 @@ export async function POST(req: NextRequest) {
       userEmail: session.user.email ?? "unknown",
       action: "invoice.generated",
       target: period,
-      newValue: `${created.length} invoices${skipped.length ? `, ${skipped.length} skipped` : ""}`,
+      newValue: [
+        `${created.length} invoices`,
+        ...(skipped.length ? [`${skipped.length} skipped`] : []),
+        ...(blocked.length ? [`${blocked.length} not invoiced`] : []),
+      ].join(", "),
+      metadata: blocked.length ? { blocked } : undefined,
       ipAddress: ipFromRequest(req),
     });
 
     return NextResponse.json(
-      { data: created, ...(skipped.length ? { skipped: skipped.length } : {}) },
+      {
+        data: created,
+        ...(skipped.length ? { skipped: skipped.length } : {}),
+        ...(blocked.length ? { blocked } : {}),
+      },
       { status: 201 },
     );
   } catch (error) {

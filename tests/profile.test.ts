@@ -167,11 +167,31 @@ describe("customer webhook: bank details (used directly)", () => {
     expect(JSON.stringify(log)).not.toContain("12-34-56");
   });
 
-  it("counts holder, account number and sort code as complete; a 'Bank name' line is ignored", async () => {
+  it("counts holder, account number and sort code as complete; bank name is optional", async () => {
     await ingest(["Bank account name: Halcyon Ltd", "Bank name: Example Bank", "Bank account number: 12345678", "Sort code: 123456"]);
     const c = await clinic();
-    expect(c.bankDetails).toEqual({ accountHolderName: "Halcyon Ltd", accountNumber: "12345678", sortCode: "12-34-56" });
+    expect(c.bankDetails).toEqual({
+      accountHolderName: "Halcyon Ltd",
+      accountNumber: "12345678",
+      sortCode: "12-34-56",
+      bankName: "Example Bank",
+    });
     expect(c.bankIssue ?? null).toBeNull();
+  });
+
+  it("reads IBAN and BIC/SWIFT, ignoring malformed ones, and masks them in the audit log", async () => {
+    await ingest([...BANK, "IBAN: gb29 nwbk 6016 1331 9268 19", "BIC/SWIFT: nwbkgb2l"]);
+    expect((await clinic()).bankDetails).toMatchObject({ iban: "GB29NWBK60161331926819", bic: "NWBKGB2L" });
+    const log = await db.auditLog.findFirst({ where: { action: "clinic.bank.updated" } });
+    expect(JSON.stringify(log)).not.toContain("GB29NWBK60161331926819");
+
+    await ingest([...BANK, "IBAN: not an iban", "SWIFT: 123"]);
+    expect((await clinic()).bankDetails).toMatchObject({ iban: "GB29NWBK60161331926819", bic: "NWBKGB2L" });
+  });
+
+  it("stores the company registration number", async () => {
+    await ingest(["Company registration number: 01234567"]);
+    expect((await clinic()).companyNumber).toBe("01234567");
   });
 
   it("merges per field: a missing or invalid line never wipes a stored value", async () => {
